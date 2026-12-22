@@ -18674,6 +18674,8 @@ html.theme-dark .gitp { --gitp-added: #8ae5a6; --gitp-removed: #ffa0a7; --gitp-w
 .gitp-section { padding: 12px 14px; border-bottom: 1px solid var(--ui-border); display: flex; flex-direction: column; gap: 8px; }
 .gitp-section:last-child { border-bottom: 0; }
 .gitp-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.gitp-file-tools { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.gitp-copy-paths { min-height: 26px; padding: 2px 8px; font-size: 12px; }
 .gitp-count { color: var(--ui-text-muted); font-weight: 500; font-variant-numeric: tabular-nums; }
 .gitp-note { margin: 0; color: var(--ui-text-muted); font-size: 12px; }
 .gitp-warn { color: var(--gitp-warn); }

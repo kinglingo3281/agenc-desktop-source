@@ -2,7 +2,7 @@
  * Words and small decisions for the workspace and git panel
  * (AGENC_DESKTOP_TIMELINE=1). Pure, so tests can hold them.
  */
-import type { CleanupCandidate, CleanupKept, EditorChoice, EditorId, GitChangeKind, GitPanelStatus } from "../../shared/gitPanel.js";
+import type { CleanupCandidate, CleanupKept, EditorChoice, EditorId, GitChangedFile, GitChangeKind, GitPanelStatus } from "../../shared/gitPanel.js";
 
 const EDITOR_KEY = "agenc-git-panel-editor";
 
@@ -23,6 +23,10 @@ export function changeLabel(kind: GitChangeKind): string {
 export function splitPath(file: string): { folder: string; name: string } {
   const cut = file.lastIndexOf("/");
   return cut < 0 ? { folder: "", name: file } : { folder: file.slice(0, cut + 1), name: file.slice(cut + 1) };
+}
+
+export function copyablePaths(files: readonly GitChangedFile[], selected: ReadonlySet<string>): readonly string[] {
+  return files.filter((file) => file.kind !== "conflicted" && selected.has(file.path)).map((file) => file.path);
 }
 
 /** One line about where the branch stands against its remote. */

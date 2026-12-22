@@ -25,6 +25,7 @@ import { filePatch } from "./timeline/changesDiff.js";
 import {
   changeLabel,
   cleanupReason,
+  copyablePaths,
   pushState,
   rememberEditor,
   rememberedEditor,
@@ -68,6 +69,7 @@ export function GitPanel({ cwd, chat, keepFolders, running = false, onClose, onO
   const [revision, setRevision] = useState<string | undefined>();
   const [busy, setBusy] = useState<Busy>(null);
   const [result, setResult] = useState<GitActionResult | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ readonly ok: boolean; readonly message: string } | null>(null);
   const [editors, setEditors] = useState<readonly EditorChoice[] | null>(null);
   const [editor, setEditor] = useState<EditorChoice | null>(null);
   const [editorMenu, setEditorMenu] = useState(false);
@@ -107,6 +109,7 @@ export function GitPanel({ cwd, chat, keepFolders, running = false, onClose, onO
     setOpen(null);
     setDiff(null);
     setResult(null);
+    setCopyFeedback(null);
     setCleanup(null);
     setMessage("");
     setRevision(undefined);
@@ -156,6 +159,17 @@ export function GitPanel({ cwd, chat, keepFolders, running = false, onClose, onO
   }, [cwd, open, status?.files]);
 
   const picked = useMemo(() => (status?.files ?? []).filter((file) => selected.has(file.path)), [status, selected]);
+  const copyable = useMemo(() => copyablePaths(status?.files ?? [], selected), [status, selected]);
+
+  const copySelectedPaths = async () => {
+    if (status === null || copyable.length === 0) return;
+    try {
+      await window.agenc.clipboardWrite(copyable.join("\n"));
+      setCopyFeedback({ ok: true, message: `Copied ${copyable.length} selected ${copyable.length === 1 ? "path" : "paths"}.` });
+    } catch {
+      setCopyFeedback({ ok: false, message: "Could not copy the selected paths." });
+    }
+  };
 
   const act = async (kind: Exclude<Busy, null>, action: () => Promise<GitActionResult>) => {
     setBusy(kind);
@@ -251,8 +265,19 @@ export function GitPanel({ cwd, chat, keepFolders, running = false, onClose, onO
                 onChange={() => setSelected(allPicked ? new Set() : new Set(status.files.filter((file) => file.kind !== "conflicted").map((file) => file.path)))} />
               <span>{revision ? "Staged files" : "Files to commit"}</span>
             </label>
-            <span className="gitp-count">{status.files.length}{status.truncated ? "+" : ""}</span>
+            <span className="gitp-file-tools">
+              {!revision && (
+                <button type="button" className="gitp-btn gitp-copy-paths" aria-label="Copy selected paths" title="Copy selected paths"
+                  disabled={copyable.length === 0} onClick={() => void copySelectedPaths()}>
+                  Copy paths
+                </button>
+              )}
+              <span className="gitp-count">{status.files.length}{status.truncated ? "+" : ""}</span>
+            </span>
           </div>
+          {!revision && copyFeedback !== null && (
+            <p className={`gitp-result ${copyFeedback.ok ? "ok" : "warn"}`} role={copyFeedback.ok ? "status" : "alert"}>{copyFeedback.message}</p>
+          )}
           {status.files.length === 0 ? <p className="gitp-note">No changes</p> : (
             <ul className="gitp-files">
               {status.files.map((file) => <FileRow key={file.path} file={file} locked={!!revision} picked={revision ? file.staged : selected.has(file.path)} open={open === file.path}
