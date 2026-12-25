@@ -6,7 +6,7 @@ Cancel keeps the partial download. Resume checks the saved bytes and requests th
 
 ## Files and sizes
 
-The release repository is `tetsuo-ai/agenc-desktop-releases`. Claude Code, the shared ACP room and Pi use `agent-rooms-v1`. Codex uses `agent-rooms-v2`. DeepSeek Harness has its own room under `agent-rooms-v3`. Never replace published assets. Earlier Desktop versions still download them by name.
+The release repository is `tetsuo-ai/agenc-desktop-releases`. The shared ACP room and Pi use `agent-rooms-v1`. Codex uses `agent-rooms-v2`. DeepSeek Harness has its own room under `agent-rooms-v3`. Claude Code uses `agent-rooms-v4` since Desktop 0.1.43. Never replace published assets. Earlier Desktop versions still download them by name.
 
 Desktop ships one manifest per agent and CPU in `packaging/job-room-images/<agent>/<arch>.json`. It records the display name, fixed asset URL, size, SHA-256 and part to copy from the base. The kernel and complete system image pins live under `packaging/job-room-{agent,codex,acp,pi,dsh}`.
 

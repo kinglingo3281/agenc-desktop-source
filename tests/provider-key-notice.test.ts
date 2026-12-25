@@ -48,8 +48,8 @@ describe("a provider key new sessions do not get", () => {
     );
   });
 
-  it("is shown on every card whose provider reads the key, including the shared Custom endpoint slot", () => {
-    expect(pane).toContain('api.withheldKeys?.filter(entry => entry.providers.includes(isPreset ? "openai-compatible" : meta.id))');
+  it("is shown on every card whose provider reads the key", () => {
+    expect(pane).toContain("api.withheldKeys?.filter(entry => entry.providers.includes(meta.id))");
     expect(pane).toContain("<ProviderKeyNotice key={`${entry.key}:${entry.reason}`} entry={entry} />");
     expect(pane.indexOf("<ProviderKeyNotice")).toBeGreaterThan(pane.indexOf('className="prov-line prov-key-line"'));
     expect(settings).toContain("settingsCache.withheldKeys = await window.agenc.withheldProviderKeys();");

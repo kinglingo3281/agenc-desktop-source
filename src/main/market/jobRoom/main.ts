@@ -26,21 +26,25 @@ import { walletLife } from "./walletLife.js";
 import { managedSettingsProblem } from "./managedSettings.js";
 import { claimCutoff, deadlineSignal, monotonicMs } from "./claimClock.js";
 import { bindPaidClaim, paidAgentChoice, paidLoginCurrent, paidRoomScope, markPaidAgentRefused, ROOM_AGENT_ONLY, selectionEpochValid } from "../paidAgent.js";
-import { PLAN_MIN_CENTS } from "./connected/codex/responses.js";
-import { keptPlanModel } from "./connected/codex/planModel.js";
-import { CODEX_PLAN_UNAVAILABLE, isCodexChoice, paidJobsOff, readRoomLoginRecord, roomLoginRecord, roomLoginWords, type RoomLoginReason } from "../../../shared/paidAgent.js";
+import { claimChoice, claimCoreEffort, heldChoice, heldCoreEffort } from "./connected/claimSpend.js";
+import { coreJobModel } from "../coreJobEffort.js";
+import { AROUND_JOB_MS, checkedChoice, LONGEST_JOB_MS, paidCoreEffort, paidModelChoice } from "../paidModelChoice.js";
+import { CHOOSE_MODEL_AGAIN, MODEL_ADMISSION, CODEX_PLAN_UNAVAILABLE, isCodexChoice, paidJobMs, paidJobsOff, readRoomLoginRecord, roomLoginRecord, roomLoginWords, type RoomLoginReason } from "../../../shared/paidAgent.js";
+import { modelWords } from "../../../shared/paidModels.js";
 import { isPiRoomAgent } from "../../../shared/piRoomAgents.js";
 import { loadPaidImage } from "./acp/images.js";
 import { isPaidRoomAgent, type PaidRoomAgent } from "../../../shared/paidRoomAgents.js";
 import { peerCommand } from "../peerExecutor.js";
 import { readRoomReviewInputs } from "./reviewInputs.js";
+import { fetchRepository, orderedRepository, repositoryUnread } from "./repository.js";
 import { loadServiceBundle, rehearseService } from "./serviceBundle.js";
 import { validServicePin } from "../../../vendor/agenc-wallet/seller-terms.js";
 import { rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jobStopSignal, KEY_REFUSED_EXIT, noDeliveryExit, paidJobKeyProblem, runJob } from "./job.js";
-import { clearJobFailure, keepJobFailure, keepRoomCheckResult, NO_CHECKED_PLAN_MODEL, noDeliveryLine } from "../jobFailure.js";
+import { JOB_STOPPED, jobStopSignal, KEY_REFUSED_EXIT, noDeliveryExit, ORDER_INPUT_EXIT, paidJobKeyProblem, runJob } from "./job.js";
+import { clearJobFailure, keepJobFailure, keepRoomCheckResult, NO_CHECKED_MODEL, noDeliveryLine } from "../jobFailure.js";
+import { ROOM_CHECK_UNKNOWN, roomCheckWords } from "../roomCheckWords.js";
 import { checkRoomProvider, KeyDoorUnavailable, leasePaidLogin, noRoomLoginLine, readJobKeys, reportKeyFailure } from "./jobKeysClient.js";
 import { checkLease, CODEX_LOGIN_CHANGED, ROOM_CHANGED } from "./checkLease.js";
 import { connectRoomHost, RoomSupplier } from "./childRoomClient.js";
@@ -55,6 +59,8 @@ import { closeRoom, loadRoomAssets, openRoom, randomName, readyRoomHost, roomArc
 import { VFKIT_FILE } from "./vz.js";
 
 const BAD_USAGE = 70;
+/** Desktop's words for a wallet of an earlier version (`ROOM_NEEDS_UPDATE` in roomCheckWords.ts). */
+const ROOM_NEEDS_UPDATE = "This agent's room needs a Market update. Market updates itself when paid jobs are idle.";
 /** A check before a claim stopped by the wallet, the claim's clock or a change made meanwhile: nothing for the seller to fix. */
 const CUT_SHORT: ReadonlySet<string> = new Set(["The wallet stopped.", "The claim deadline passed.", ROOM_CHANGED, CODEX_LOGIN_CHANGED]);
 
@@ -140,7 +146,7 @@ async function main(argv: readonly string[]): Promise<number> {
     const earlier = privateLink ? earlierAnswers(await privateLink.status()) : "";
     // The key door names the chosen agent and gives its credential to this host process.
     const own = requestSource === "own";
-    const keys = process.platform !== "win32" ? await readJobKeys(roomDir, undefined, own, Math.max(0, Math.min(900_000, seconds * 1000, (monotonicDeadline ?? Infinity) - monotonicMs()))) : null;
+    const keys = process.platform !== "win32" ? await readJobKeys(roomDir, undefined, own, Math.max(0, Math.min(LONGEST_JOB_MS, seconds * 1000, (monotonicDeadline ?? Infinity) - monotonicMs()))) : null;
     // A saved agent choice also applies when the door is down. Exit 78 releases the claim.
     const selected = keys?.roomAgent;
     const choice = paidAgentChoice(dirname(roomDir));
@@ -166,31 +172,53 @@ async function main(argv: readonly string[]): Promise<number> {
       ? selected?.token && selected.version && selected.id === choice ? null
         : noRoomLoginLine(selected, choice, noLogin)
       : agencCommand === ROOM_AGENT_ONLY ? "AgenC Core is unavailable for this job." : paidJobKeyProblem(keys, requestSource);
-    // A ChatGPT plan runs the model the check before this claim chose for this login, and no other.
-    const planModel = selected?.id === "codex-plan" && selected.version && selected.token ? keptPlanModel(dirname(roomDir), selected.version, selected.token) : null;
-    const modelProblem = selected?.id === "codex-plan" && planModel === null ? NO_CHECKED_PLAN_MODEL : null;
+    // The model and effort the check before this claim proved for this login, and no other. Later rounds keep the model.
+    const agreed = scope?.outputs ? checkOutputAgreement(scope.outputs) : undefined;
+    const claimSpend = selected && scope?.receipt ? { task: scope.task, receipt: scope.receipt, round: scope.claimRound } : undefined;
+    const checked = selected?.version && selected.token ? checkedChoice(dirname(roomDir), selected.version, selected.id, selected.token) : null;
+    const jobChoice = selected?.token && claimSpend ? claimChoice(claimSpend, selected.id, checked,
+      { cents: Number(pay), bytes: Buffer.byteLength(JSON.stringify(request)), calls: agreed && (!agreed.allowTextOnly || agreed.requiredFiles.length > 0) ? 2 : 1 }) : checked;
+    if (jobChoice && claimSpend && basename(claimSpend.round) !== "0") process.stderr.write(`job-room: this round runs on ${modelWords(jobChoice)}\n`);
+    // A job that AgenC does itself keeps the effort it was taken for. Without a claim it is the one chosen now.
+    const coreEffort = selected || expectsAgent ? undefined
+      : scope?.claimRound && scope.executor === "core" ? claimCoreEffort({ round: scope.claimRound }) : paidCoreEffort(dirname(roomDir));
+    const modelProblem = selected && jobChoice === null ? NO_CHECKED_MODEL : coreEffort === null ? CHOOSE_MODEL_AGAIN : null;
     if (keyProblem !== null || modelProblem !== null) {
       link?.close();
       privateLink?.close();
       await print(process.stderr, noDeliveryLine((keyProblem ?? modelProblem)!) + "\n");
       return KEY_REFUSED_EXIT;
     }
+    // The code that the buyer's order names. A closed room cannot fetch it, and nobody can do the job without it: exit 66 gives
+    // the claim back. In a round of changes that is too late, so the program waits longer for it there. A private job's input
+    // disk and a rehearsed service's carry files of their own.
+    const ordered = scope?.pin || scope?.exchange ? null : orderedRepository(request);
+    const left = scope?.claimRound && basename(scope.claimRound) !== "0" ? Math.min(seconds * 1000, (monotonicDeadline ?? Infinity) - monotonicMs()) : 0;
+    const repository = ordered && await fetchRepository(ordered, signal, left);
+    if (ordered && !repository) {
+      link?.close();
+      privateLink?.close();
+      await print(process.stderr, noDeliveryLine(signal.aborted ? JOB_STOPPED : repositoryUnread(ordered)) + "\n");
+      return signal.aborted ? 1 : ORDER_INPUT_EXIT;
+    }
+    if (repository) process.stderr.write(`job-room: fetched ${repository.owner}/${repository.name}, ${repository.bytes.length} bytes\n`);
     if (keys === null) process.stderr.write("job-room: Desktop's key door did not answer; your own job runs with Core's own sign-ins\n");
     if (selected && monotonicDeadline === undefined) throw new Error("This job needs its claim deadline.");
     if (selected?.token) bindPaidClaim(dirname(roomDir),selected.token,scope?.claimRound,selected.id);
     const lease = selected?.version ? await leasePaidLogin(dirname(roomDir), selected.version) : null;
     const coreClaim = !selected && scope?.claimRound && scope.receipt && scope.executor === "core"
       ? openCoreClaim({task:scope.task,receipt:scope.receipt,round:scope.claimRound},Number(pay),scope.resume === true) : undefined;
+    const payCents = coreClaim?.payCents ?? (pay === "" ? null : Number(pay));
     const outcome = await runJob({
       monotonicDeadline: selected?.expires && monotonicDeadline !== undefined
         ? Math.min(monotonicDeadline, monotonicMs() + Math.max(0, selected.expires - Date.now())) : monotonicDeadline,
       claimResume: scope?.resume === true, ...(coreClaim && {coreClaim}),
-      ...(selected && scope?.receipt && { claimSpend: { task: scope.task, receipt: scope.receipt, round: scope.claimRound } }),
+      ...(claimSpend && { claimSpend }),
       ...(supplier && !privateLink && { supplier }),
       ...(privateLink && { exchange: roomExchange(privateLink), ...(earlier && { earlierAnswers: earlier }) }),
       processing: await readProcessing(roomDir),
       // The verified spec's output agreement, when the wallet passes one.
-      ...(scope?.outputs && { outputAgreement: checkOutputAgreement(scope.outputs) }),
+      ...(agreed && { outputAgreement: agreed }),
       signal: lease ? AbortSignal.any([signal, lease.signal]) : signal,
       // A listing hire's reserved cents arrive as `pay`: `spentTooMuch` holds the job to them.
       roomDir,
@@ -198,17 +226,17 @@ async function main(argv: readonly string[]): Promise<number> {
       assetsDir,
       vfkit: places.vfkit,
       seconds,
-      request, requestSource,
+      request, requestSource, ...(repository && { repository }),
       ...(scope?.pin && { service: { dir: scope.bundleDir, pin: scope.pin, request: scope.request } }),
       ...(process.env.AGENC_JOB_REVIEW_INPUTS === "1" ? { reviewInputs: await readRoomReviewInputs(process.cwd()) } : {}),
       // Files are delivered only when there is both a place to leave them and an address for them.
       outboxDir: outboxDir !== "" && filesPrefix !== "" ? outboxDir : null,
       filesPrefix: outboxDir !== "" && filesPrefix !== "" ? filesPrefix : null,
-      payCents: coreClaim?.payCents ?? (pay === "" ? null : Number(pay)),
+      payCents,
       env: process.env,
-      ...(selected?.token && selected.version ? { roomAgent: { id: selected.id, identity, token: selected.token, ...(planModel && { model: planModel }),
+      ...(selected?.token && selected.version ? { roomAgent: { id: selected.id, identity, token: selected.token, ...(jobChoice && { choice: jobChoice }),
         current: () => life!.current() && lease?.current() === true && paidLoginCurrent(dirname(roomDir), selected.version!, undefined, selected.token!),
-        onLoginRefused: () => markPaidAgentRefused(dirname(roomDir), selected.version!, selected.token!, scope?.claimRound, selected.id) } } : keys !== null && { sessionEnv: keys.env, model: keys.model }),
+        onLoginRefused: () => markPaidAgentRefused(dirname(roomDir), selected.version!, selected.token!, scope?.claimRound, selected.id) } } : keys !== null && { sessionEnv: keys.env, model: keys.model && coreJobModel(keys.model, coreEffort ?? undefined, payCents) }),
       onKeyFailure: (provider) => reportKeyFailure(roomDir, provider),
       log: (line) => process.stderr.write(`job-room: ${line}\n`),
     }).then(outcome => {
@@ -256,19 +284,24 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (mode === "self-test") {
     let source: "own" | "external" | undefined;
-    let requiresCore = false;
+    let requiresCore = false, privateJob = false;
     let deadline: number | undefined;
+    /** The folder of a claim in hand, when the check is for its next round. Its own model counts, not the one chosen since. */
+    let claim: string | undefined;
     if (rest.at(-3) === "admit") {
       const [, who, kind] = rest.splice(-3);
       if ((who !== "own" && who !== "external") || !["service", "private", "public"].includes(kind ?? "")) return BAD_USAGE;
       if (rest.at(-1)?.startsWith("boot:")) {
         try { deadline = claimCutoff(rest.pop()!); } catch { return BAD_USAGE; }
       }
+      if (rest.at(-1)?.startsWith("claim:")) claim = rest.pop()!.slice("claim:".length);
       source = who;
       requiresCore = kind !== "public";
+      privateJob = kind === "private";
     }
-    const acpWallet = rest.at(-1) === "room-acp-admission-v2";
-    if (acpWallet) rest.pop();
+    const knowsModels = rest.at(-1) === MODEL_ADMISSION;
+    // The word of an earlier wallet, which knows the prices of one fixed model for each agent.
+    if (knowsModels || rest.at(-1) === "room-acp-admission-v2") rest.pop();
     const [assetsDir, scratchDir, fallback] = rest;
     if (assetsDir === undefined || scratchDir === undefined || !isAbsolute(scratchDir) ||
         (rest.length !== 2 && !(rest.length === 3 && (fallback === ROOM_AGENT_ONLY || isAbsolute(fallback ?? ""))))) return BAD_USAGE;
@@ -295,6 +328,12 @@ async function main(argv: readonly string[]): Promise<number> {
       // login is read, so the wallet claims nothing and no money moves. A check before a claim keeps these words for
       // Desktop (`keepRoomCheckResult` below), which says them in Settings and Home.
       if (paidJobsOff(choice)) throw new RoomUnavailable(CODEX_PLAN_UNAVAILABLE);
+      // What decides about a claim before anything is started: the wallet has to know the chosen model's price.
+      if (choice !== "core" && source && !knowsModels) throw new RoomUnavailable(ROOM_NEEDS_UPDATE);
+      const held = claim === undefined || choice === "core" ? undefined : heldChoice(claim, choice);
+      const modelNow = () => choice === "core" ? undefined : held === undefined ? paidModelChoice(scratchDir, choice) : held;
+      const effortNow = () => choice !== "core" ? undefined : claim === undefined ? paidCoreEffort(scratchDir) : heldCoreEffort(claim);
+      if (modelNow() === null || effortNow() === null) throw new RoomUnavailable(CHOOSE_MODEL_AGAIN);
       const host = await readyRoomHost(places);
       const arch = roomArch(host);
       const connected = choice !== "core";
@@ -311,12 +350,16 @@ async function main(argv: readonly string[]): Promise<number> {
         if (life && !life.current()) throw new RoomUnavailable("The wallet stopped.");
         if (deadline !== undefined && monotonicMs() >= deadline) throw new RoomUnavailable("The claim deadline passed.");
       };
+      let leastCents: number | undefined;
       const checkAdmission = async (authenticate = false) => {
         checkTime();
         const problem = managedSettingsProblem();
         if (problem) throw new RoomUnavailable(problem);
         // A selection whose epoch is not one Desktop wrote holds no login: its job's lease could never match.
         if (connected && !selectionEpochValid(scratchDir)) throw new RoomLoginUnavailable({ code: "unknown", agent: choice as PaidRoomAgent });
+        // Which model and effort: Desktop checks the same ones with the account (`verifyRoomProvider`).
+        const model = modelNow(), effort = effortNow();
+        if (model === null || effort === null) throw new RoomUnavailable(CHOOSE_MODEL_AGAIN);
         if (choice !== paidAgentChoice(scratchDir)) throw new RoomUnavailable("The selected job room changed.");
         if (!connected && fallback && fallback !== ROOM_AGENT_ONLY) {
           accessSync(fallback, constants.X_OK);
@@ -324,7 +367,7 @@ async function main(argv: readonly string[]): Promise<number> {
         }
         if (connected && requiresCore) throw new RoomUnavailable("This job needs Core's service or private file tools.");
         if (connected || source === "external") {
-          const lifetime = source ? Math.max(0, Math.min(13 * 60_000, (deadline ?? Infinity) - monotonicMs())) : 0;
+          const lifetime = source ? Math.max(0, Math.min(AROUND_JOB_MS + (model ? paidJobMs(choice as PaidRoomAgent, model) : 13 * 60_000), (deadline ?? Infinity) - monotonicMs())) : 0;
           const keys = await readJobKeys(join(scratchDir, "readiness"), undefined, source === "own", lifetime, true, signal);
           checkTime();
           if (connected) {
@@ -338,19 +381,18 @@ async function main(argv: readonly string[]): Promise<number> {
               throw new RoomUnavailable("The selected job room changed.");
             if (authenticate && source && (choice === "claude-code" || isCodexChoice(choice))) {
               if (!life?.current()) throw new RoomUnavailable("The wallet stopped.");
-              const problem = await checkRoomProvider(scratchDir, keys.roomAgent.version, signal);
+              const problem = await checkRoomProvider(scratchDir, keys.roomAgent.version, signal, held ?? undefined);
               checkTime();
               if (problem) {
                 const login = readRoomLoginRecord(problem);
                 if (login) throw new RoomLoginUnavailable(login);
                 throw new RoomUnavailable(problem);
               }
-            } else if (keys.roomAgent.id !== "claude-code" && !isCodexChoice(keys.roomAgent.id)) {
-              if (!acpWallet) throw new RoomUnavailable("This agent's room needs a Market update. Market updates itself when paid jobs are idle.");
+            } else if (source && keys.roomAgent.id !== "claude-code" && !isCodexChoice(keys.roomAgent.id)) {
               if (!fitsClaimTokenLimit(keys.roomAgent.id)) throw new RoomUnavailable("This model exceeds the claim token limit.");
               if (!version) {
                 readinessLease = await checkLease(scratchDir, keys.roomAgent.version, ROOM_CHANGED);
-                const problem = await checkRoomProvider(scratchDir, keys.roomAgent.version, signal);
+                const problem = await checkRoomProvider(scratchDir, keys.roomAgent.version, signal, held ?? undefined);
                 if (!readinessLease.current()) throw new RoomUnavailable(ROOM_CHANGED);
                 if (problem) throw new RoomUnavailable(problem);
               }
@@ -361,6 +403,8 @@ async function main(argv: readonly string[]): Promise<number> {
           } else {
             const problem = paidJobKeyProblem(keys, "external");
             if (problem) throw new RoomUnavailable(problem);
+            // A private job runs on the model that its buyer approved, so the chosen effort is not for it.
+            leastCents = keys?.model && !privateJob ? coreJobModel(keys.model, effort).leastCents : undefined;
           }
         }
       };
@@ -371,8 +415,9 @@ async function main(argv: readonly string[]): Promise<number> {
       if (report.ok) await checkAdmission(true);
       // A pass, or a room that failed its own test: a failure with no sentence for people, kept all the same.
       if (attempt && !cutShort()) keepRoomCheckResult(scratchDir, attempt, { ok: report.ok });
-      await print(process.stdout, `${JSON.stringify(choice === "codex-plan" && source && report.ok ?
-        {...report, minimumModelCents:PLAN_MIN_CENTS} : report)}\n`);
+      // What a job has to pay stands in the models' file, for the wallet to read (`paidModelChoice.ts`). Which model AgenC
+      // itself uses is known only here, with the seller's keys.
+      await print(process.stdout, `${JSON.stringify({ ...report, ...(report.ok ? leastCents !== undefined && { minimumModelCents: leastCents } : attempt && { said: ROOM_CHECK_UNKNOWN }) })}\n`);
       return report.ok ? 0 : report.invalidImage ? KEY_REFUSED_EXIT : 1;
     } catch (error) {
       const reason = error instanceof RoomUnavailable ? error.reason : error instanceof KeyDoorUnavailable ? error.message : String(error);
@@ -384,7 +429,10 @@ async function main(argv: readonly string[]): Promise<number> {
       const said = (error instanceof RoomUnavailable || error instanceof KeyDoorUnavailable) && !cut
         ? (error instanceof RoomLoginUnavailable ? roomLoginRecord(error.login) : reason) : undefined;
       if (attempt && !cut) keepRoomCheckResult(scratchDir, attempt, { ok: false, ...(said !== undefined && { said }) });
-      await print(process.stdout, `${JSON.stringify({ ok: false, checks: [], failure: reason, ms: 0 })}\n`);
+      // `failure` is for the wallet's log. `said` is what the wallet shows on a service that is not on offer or an order that waits:
+      // only Market's own words, as Settings says them, and for a wait until when. Settings' own check says neither.
+      const until = error instanceof RoomLoginUnavailable ? error.login.at : undefined;
+      await print(process.stdout, `${JSON.stringify({ ok: false, checks: [], failure: reason, ms: 0, ...(attempt && !cut && { said: said === undefined ? ROOM_CHECK_UNKNOWN : roomCheckWords(said), ...(until !== undefined && { until }) }) })}\n`);
       if (!cut && error instanceof KeyDoorUnavailable) return error.exitCode;
       return error instanceof RoomImageError ? KEY_REFUSED_EXIT : 1;
     } finally {

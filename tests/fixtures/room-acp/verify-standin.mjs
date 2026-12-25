@@ -18,7 +18,7 @@ export const verificationFetch = (routeFile) => async (input, init) => {
       return Response.json({error:{type:"invalid_request_error",param:"model",message:"Model is required"}},{status:400});
     case "https://api.x.ai/v1/models/grok-4.7": return Response.json({id:"grok-4.7"});
     case "https://opencode.ai/console/api/v1/models": {
-      const models = {"kimi-k2.7-code":{id:"kimi-k2.7-code"}};
+      const models = {"deepseek-v4.1-flash":{id:"deepseek-v4.1-flash"},hy4:{id:"hy4"}};
       return Response.json({opencode:{models},"opencode-go":{models}});
     }
     case "https://opencode.ai/inference/openai/v1/chat/completions":
@@ -27,7 +27,7 @@ export const verificationFetch = (routeFile) => async (input, init) => {
       if (init.body !== "{}") throw Error("Expected a validation request without model input");
       return Response.json({error:{type:"invalid_request_error",param:"model",message:"Model is required"}},{status:400});
     case "https://inference-api.nousresearch.com/v1/models":
-      return secret ? Response.json({data:[{id:"qwen/qwen3-32b"}]}) : Response.json({}, {status:401});
+      return secret ? Response.json({data:[{id:"qwen/qwen4-35b-a3b"}]}) : Response.json({}, {status:401});
     case "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent":
     case "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/publishers/google/models/gemini-3.8-flash:generateContent":
       if (init.body !== "{}") throw Error("Expected an empty access check");

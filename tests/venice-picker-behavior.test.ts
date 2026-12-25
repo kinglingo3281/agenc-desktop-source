@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
 
-it("lists Venice models only for the active preset and selects the compatible runtime slot", async () => {
+it("lists Venice models only once Venice has its own key and selects the native Venice provider", async () => {
   const directory = await mkdtemp(join(tmpdir(), "venice-picker-test-"));
   const repo = resolve(import.meta.dirname, "..");
   try {
@@ -21,15 +21,17 @@ it("lists Venice models only for the active preset and selects the compatible ru
         window.agenc={providerAuthState:async provider=>({provider,preference:'auto',effectiveMode:null,
           available:{oauth:false,apiKey:false},appliesTo:'new-sessions'}),
           openaiAuthMode:async()=>null,providerBalance:async provider=>initialProviderBalance(provider)};
-        const entry={provider:'openai-compatible',usable:true,keyEnvVar:'OPENAI_COMPATIBLE_API_KEY',keyStatus:'present'};
-        const api={entries:[entry],error:null,storedKeys:['OPENAI_COMPATIBLE_API_KEY'],compatEntry:entry,
+        const custom={provider:'openai-compatible',usable:true,keyEnvVar:'OPENAI_COMPATIBLE_API_KEY',keyStatus:'present'};
+        const venice={provider:'venice',usable:false,keyEnvVar:'VENICE_API_KEY',keyStatus:'missing'};
+        const api={entries:[custom,venice],error:null,storedKeys:['OPENAI_COMPATIBLE_API_KEY'],
           grokAccount:null,grokBusy:false,grokError:null,grokProgress:null,openaiAccount:null,openaiBusy:false,
           openaiError:null,openaiAuthMode:null,openaiAuthModeKnown:true,credentialGeneration:0,openaiCredentialGeneration:0,
-          defaultProvider:'openai-compatible',defaultModel:'',onOpenaiSignIn:null,
+          defaultProvider:'venice',defaultModel:'',onOpenaiSignIn:null,
           onProbeCloud:async(...args)=>{probes.push(args);return {ok:true,models:['llama-3.2-3b','gemini-3-6-flash']}},
           onProbeLocal:async()=>({ok:true,models:[]}),onUseProvider:(...args)=>picks.push(args)};
-        window.fixture={probes,picks,render:active=>root.render(<ProvidersPane api={{...api,
-          compatBaseUrl:active?'https://api.venice.ai/api/v1':'https://example.invalid/v1'}}/>)};
+        // The Custom endpoint's key, even with the Custom endpoint on Venice, is never Venice's key.
+        window.fixture={probes,picks,render:keyed=>root.render(<ProvidersPane api={{...api,compatBaseUrl:'https://api.venice.ai/api/v1',
+          ...(keyed?{entries:[custom,{...venice,usable:true,keyStatus:'present'}],storedKeys:['OPENAI_COMPATIBLE_API_KEY','VENICE_API_KEY'],credentialGeneration:1}:{})}}/>)};
         window.fixture.render(false);
       ` }, bundle: true, platform: "browser", format: "iife", outfile: join(directory, "renderer.js"),
       loader: { ".woff2": "dataurl", ".woff": "dataurl", ".ttf": "dataurl", ".svg": "dataurl", ".png": "dataurl" }, logLevel: "silent",
@@ -48,14 +50,14 @@ it("lists Venice models only for the active preset and selects the compatible ru
           await js('document.querySelector(".prov-more").click()');await pause();
           assert.equal(await js('return fixture.probes.length'),0);
           await js('fixture.render(true)');await pause();
-          assert.deepEqual(await js('return fixture.probes'),[['venice','https://api.venice.ai/api/v1','OPENAI_COMPATIBLE_API_KEY']]);
+          assert.deepEqual(await js('return fixture.probes'),[['venice','https://api.venice.ai/api/v1','VENICE_API_KEY']]);
           await js('document.querySelector(\'[data-provider="venice"] .prov-row\').click()');await pause();
           await js('document.querySelector(\'[data-provider="venice"] .prov-model-btn\').click()');await pause();
           assert.equal(await js('return !!document.querySelector(\'input[placeholder="Search 2 models…"]\')'),true);
           assert.equal(await js('return document.body.textContent.includes("No models match")'),false);
           await js('document.documentElement.className="theme-glass"');await pause();
           await js('const b=[...document.querySelectorAll("button")].find(x=>x.querySelector(".mp-row-name")?.textContent==="llama-3.2-3b"); if(!b) throw Error("Missing model button: "+[...document.querySelectorAll("button")].map(x=>x.textContent).join("|")); b.click()');await pause();
-          assert.deepEqual(await js('return fixture.picks'),[['openai-compatible','llama-3.2-3b']]);
+          assert.deepEqual(await js('return fixture.picks'),[['venice','llama-3.2-3b']]);
           console.log('VENICE_PICKER_OK');app.exit(0);
         } catch(error){console.error(error);app.exit(1)}
       });

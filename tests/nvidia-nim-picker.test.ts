@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { coreDefault, coreModels } from "./helpers/core-model-list.js";
 import { isModelUnavailable, modelsForProvider, usableProviderDefault } from "../src/renderer/src/modelCatalog.js";
 
 // NVIDIA's hosted API answers HTTP 410 "has reached its end of life" for each
@@ -16,16 +17,10 @@ const ENDED = [
 
 it("offers only models NVIDIA still serves, so the first NIM row answers", () => {
   const rows = modelsForProvider("nvidia-nim").map((row) => row.model);
-  // Nemotron 3 Ultra is Desktop's own row; the rest are Core's reviewed NIM tool rows.
-  expect(rows).toEqual([
-    "nvidia/nemotron-3-ultra-550b-a55b",
-    "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "moonshotai/kimi-k3.1-pro",
-    "mistralai/mistral-large-4-1t-a52b",
-    "stepfun-ai/step-5-preview",
-    "meta/muse-glimmer-30b",
-    "nvidia/nemotron-3.5-bolt-e4b",
-  ]);
+  // Core's list, its default first. Nemotron 3 Ultra is served but takes no
+  // tools, so it is kept for saved choices only (no-tool-model-rows.test.ts).
+  expect([...rows].sort()).toEqual(coreModels("nvidia-nim"));
+  expect(rows[0]).toBe(coreDefault("nvidia-nim"));
   for (const model of ENDED) {
     expect(rows).not.toContain(model);
     // Kept as unavailable so a saved choice that names one is caught.

@@ -6,8 +6,11 @@ export function piReflectionFilter(key: string, ledger?: ReflectionLedger) {
   const check = jobBearerFilter(key, ledger);
   return (value: object) => {
     const fields: string[] = [];
-    const fieldLimit = 16384;
+    // Each word of an answer can be a field of its own, and each answer stands in its reply twice.
+    const fieldLimit = 262_144;
     function decode(part: string) {
+      // The shared filter reads a short word in each encoding by itself. Decoded here too, every word of a text would add a random byte.
+      if (part.length < 6) return;
       if (/^(?:[\da-f]{2})+$/i.test(part)) fields.push(Buffer.from(part, "hex").toString("latin1"));
       if (/^[\w+/-]+={0,2}$/.test(part) && part.length % 4 !== 1)
         fields.push(Buffer.from(part, "base64url").toString("latin1"));

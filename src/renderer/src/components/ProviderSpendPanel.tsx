@@ -48,7 +48,8 @@ function safeSnapshot(providerId: string, value: ProviderBalanceSnapshot): Provi
   if (value.status === "available") {
     if (!Array.isArray(value.balances) || value.balances.length === 0 || value.balances.length > 3 ||
       !value.balances.every(amount => amount && ["USD", "CNY", "DIEM"].includes(amount.currency) &&
-        Number.isFinite(amount.available) && Math.abs(amount.available) <= 1e12)) return failure();
+        Number.isFinite(amount.available) && Math.abs(amount.available) <= 1e12 &&
+        (amount.pool === undefined || amount.pool === "bundled"))) return failure();
     return { ...initial, status: "available", checkedAt, balances: value.balances, message: initial.note };
   }
   if (value.status === "missing_key") return { ...initial, status: "missing_key", checkedAt,
@@ -155,7 +156,7 @@ export function ProviderSpendPanel({ providerId, warningUsd, onWarningChange, cr
         <button type="button" className="provider-spend-action" onClick={() => { void refresh(); }} disabled={pending}>
           {pending ? "Checking…" : "Refresh balance"}</button></header>
       {snapshot.status === "available" && <div className="provider-balance-amounts">{snapshot.balances.map((amount, index) =>
-        <strong key={`${amount.currency}-${index}`}>{amount.currency} {amount.available.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</strong>)}</div>}
+        <strong key={`${amount.currency}-${index}`}>{amount.currency} {amount.available.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })}{amount.pool === "bundled" ? " bundled" : ""}</strong>)}</div>}
       <p className={snapshot.status === "error" ? "provider-spend-error" : "provider-spend-note"} role={snapshot.status === "error" ? "status" : undefined}
         title={snapshot.message} aria-label={snapshot.message}>{balanceLabel(snapshot)}</p>
       <div className="provider-balance-meta">

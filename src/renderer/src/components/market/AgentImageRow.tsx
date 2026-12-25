@@ -16,7 +16,7 @@ export function AgentImageRow({
   const name = image.id === "dsh" ? image.name + " room" : image.name + "'s room";
   const remaining = jobRoomSize(Math.max(0, image.bytes - image.have));
   const target = image.id === "dsh" ? "room" : name;
-  let download = `Download ${target} (${remaining})`;
+  let download = `Download ${image.newer ? "the new room" : target} (${remaining})`;
   if (image.have >= image.bytes && image.have > 0) download = `Finish installing ${target}`;
   else if (image.have > 0 || image.partialBase) download = `Resume ${target} (${remaining} left)`;
   return (
@@ -48,7 +48,7 @@ export function AgentImageRow({
             )}
           </div>
         ) : image.installed ? (
-          <p className="setting-desc">{inUse ? "In use for paid jobs." : "Installed on this computer."}</p>
+          <p className="setting-desc">{inUse ? "In use for paid jobs." : "Installed on this computer."}{image.newer && " The new room takes longer jobs."}</p>
         ) : null}
         {image.error && (
           <p role="alert" className="settings-feedback is-error">
@@ -70,7 +70,7 @@ export function AgentImageRow({
           )
         ) : (
           <>
-            {!image.installed && (
+            {(!image.installed || image.newer) && (
               <button
                 type="button"
                 className="btn-secondary"

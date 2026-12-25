@@ -1,4 +1,8 @@
-"""Add the pinned Linux Claude binary to a copy of a verified v4 room."""
+"""Add the pinned Linux Claude binary to a copy of a verified v4 room.
+
+Version 6 of Claude Code's image names no model and no size: its launcher asks the host for the job, the model, the effort
+and the longest request when it starts (guest/agent/run.py). The other agents' images are version 5.
+"""
 import argparse
 import hashlib
 import json
@@ -70,7 +74,7 @@ def build(base, binary, dest, arch, binary_hash, guest=GUEST, *, codex=False, po
                 raise ValueError("The agent differs from its pin.")
         subprocess.run(["mksquashfs", stage, str(target), "-all-root", "-all-time", "0",
                         "-mkfs-time", "0", "-no-recovery", "-processors", "4", "-no-progress"], check=True)
-    pin["version"] = 5
+    pin["version"] = 5 if codex or populate else 6
     pin["rootfs"] = {"file": target.name, "bytes": target.stat().st_size, "sha256": digest(target)}
     (dest / "manifest.json").write_text(json.dumps(pin, indent=2) + "\n")
 

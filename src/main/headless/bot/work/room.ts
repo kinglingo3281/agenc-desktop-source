@@ -321,6 +321,19 @@ export function lookThroughAll(jobs: string): void {
   } catch { /* It stays closed. The next command there tries again, and so does the next start. */ }
 }
 
+/** O_CLOEXEC of Linux: a file that is open with it is not handed on to a program that this one starts. Node.js opens all of its own that way. */
+const NOT_HANDED_ON = 0o2000000;
+/**
+ * Closes what the program that started AgenC had left open. It would go on into the room, and through an open folder a command
+ * reaches what lies around it. Node.js sees to the first sixteen itself, and to the next ones only as far as they follow each other.
+ */
+function closeForeign(): void {
+  for (const name of existsSync("/proc/self/fd") ? readdirSync("/proc/self/fd") : []) if (Number(name) > 2) try {
+    const flags = /^flags:\s*([0-7]+)$/m.exec(readFileSync(`/proc/self/fdinfo/${name}`, "utf8"))?.[1];
+    if (flags !== undefined && (Number.parseInt(flags, 8) & NOT_HANDED_ON) === 0) closeSync(Number(name));
+  } catch { /* This one was the list itself. */ }
+}
+
 /** Pipes as a shell makes them. Node.js itself has only sockets for this, and a program cannot open /dev/stdout again when that is one. */
 function pipes(count: number): { from: Socket; to: number }[] {
   const folder = mkdtempSync(join(tmpdir(), "agenc-room-"));
@@ -411,6 +424,7 @@ export async function runInRoom(place: Place, command: readonly string[], option
     if (packages) gate = await openGate(options.gate);
     heard = pipes(streams ? 2 : 1);
     const [out, err = out] = heard.map(({ to }) => to);
+    closeForeign();
     child = spawn(bwrap, roomArguments(away, gate?.behind(command) ?? command, gate), { stdio: [streams ? "inherit" : "ignore", out, err, "pipe", ...given.map(() => "pipe" as const), "pipe"], env: {} });
   } catch (error) {
     for (const { from } of heard) from.destroy();

@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { startingModels } from "../../../../shared/paidModels.js";
+import type { ModelRoomAgent } from "../../../../shared/paidRoomAgents.js";
 import { acpProxy } from "./proxy.js";
 import { acpProfiles } from "./profiles.js";
 
@@ -8,11 +10,12 @@ const chat = (id: "grok" | "opencode" | "opencode-go" | "hermes") => ({
   host: "127.0.0.1:18321",
   path: "/v1/chat/completions",
   authorization: "Bearer room-placeholder",
-  body: { model: acpProfiles[id].model, messages: [{ role: "user", content: "Hello" }], stream: true },
+  body: { model: acpProfiles[id].guest, messages: [{ role: "user", content: "Hello" }], stream: true },
 });
-const completion = (content: string) =>
+const completion = (id: ModelRoomAgent, content: string) =>
   new Response(
     JSON.stringify({
+      model: startingModels[id].model.id,
       choices: [{ finish_reason: "stop", message: { role: "assistant", content } }],
       usage: { prompt_tokens: 15, completion_tokens: 2, total_tokens: 17, cost_in_usd_ticks: 320000 },
     }),
@@ -22,7 +25,7 @@ for (const id of ["grok", "opencode", "opencode-go", "hermes"] as const) {
     const events: unknown[] = [];
     const send = vi.fn(async () => {
       events.push("post");
-      return completion("Welcome");
+      return completion(id, "Welcome");
     });
     const proxy = acpProxy(id, key, 750, new AbortController().signal, send, {
       recordUsage: (v) => events.push(v),
@@ -44,7 +47,7 @@ for (const id of ["grok", "opencode", "opencode-go", "hermes"] as const) {
     );
   });
   it(id + " refuses an unaffordable reservation and reflected credentials", async () => {
-    const send = vi.fn(async () => completion(Buffer.from(key).toString("base64url")));
+    const send = vi.fn(async () => completion(id, Buffer.from(key).toString("base64url")));
     expect((await acpProxy(id, key, 0, new AbortController().signal, send).request(chat(id))).status).toBe(
       403,
     );
@@ -57,7 +60,7 @@ for (const id of ["grok", "opencode", "opencode-go", "hermes"] as const) {
 
 for (const id of ["grok", "opencode", "opencode-go", "hermes"] as const) {
   it(id + " puts the key only in place of the placeholder: any other authorization, or none, is refused before the key is read or sent", async () => {
-    const send = vi.fn(async () => completion("Welcome"));
+    const send = vi.fn(async () => completion(id, "Welcome"));
     const proxy = acpProxy(id, key, 750, new AbortController().signal, send);
     for (const authorization of [undefined, "", "Bearer " + key, "Bearer other", "room-placeholder", "bearer room-placeholder"])
       expect((await proxy.request({ ...chat(id), authorization } as never)).status).toBe(403);

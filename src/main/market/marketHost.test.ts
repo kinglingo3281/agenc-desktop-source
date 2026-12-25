@@ -35,6 +35,7 @@ import {
   STOP_TIMEOUT_MS,
   walletRefusal,
   type EarnExecutorConfig,
+  liveRoomArgv,
 } from "./marketHost.js";
 import {
   coreEarnExecutor,
@@ -1283,6 +1284,11 @@ describe("wallet host", () => {
         // Filled in by the wallet: where to leave files, what a file's address starts with, the least the job pays.
         "{outbox}", "{files}", "{pay}", "{jobDeadline}", "{requestSource}",
         "{prompt}",
+      ]);
+      // A wallet that reads the room itself also fills in Core's program as it is then, and the seconds of the job's own model.
+      expect(liveRoomArgv(sealed!.argv)).toEqual([
+        node, room.program, "job", join(rooms, "{agent}"), "{roomCore}", "{jobSeconds}", room.assetsDir,
+        "{outbox}", "{files}", "{pay}", "{jobDeadline}", "{requestSource}", "{prompt}",
       ]);
       expect(sealed?.envAllowlist).toEqual(["AGENC_HOME", "LD_LIBRARY_PATH"]);
       expect(coreEarnExecutor(node, rooms, node, "win32", room)).toBeNull();

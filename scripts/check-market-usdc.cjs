@@ -113,7 +113,10 @@ async function check() {
   const funding = quote.sellerFunding;
   checkSol("Setup and transfer fees", funding.setupFees, quote.transferFee);
   checkSol("Setup rent", funding.registrationRent, funding.listingRent, funding.moderationRent);
-  checkSol("From your main balance", quote.totalFromMain);
+  // The same yes brings the first claim deposit along, in USDC. The total names both.
+  assert.equal(funding.usdcFromMain.units, "300000");
+  assert.match(text.seller, /USDC moved to the agent for claim deposits\s+0\.30 USDC/);
+  checkSol("From your main balance 0.30 USDC +", quote.totalFromMain);
   console.log("Passed Market balance, currency choices, job, hire and service quotes, SOL costs and reminders.");
 }
 

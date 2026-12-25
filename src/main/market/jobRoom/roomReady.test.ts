@@ -1,5 +1,5 @@
 /**
- * A machine that never gets ready (room.ts, `readyMs`). A shell
+ * A machine that never gets ready (room.ts, `readyMs`), and one that never switches itself off (`SWITCH_OFF_MS`). A shell
  * script stands in for bubblewrap and the machine inside it: it holds the
  * room's channels and says only what a test has it say. The limits run on a
  * clock the test turns, so nothing waits for them or depends on how busy this
@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeRoom, COMMAND_STOPPED, openRoom, ROOM_LIMITS, runInRoom, type Room } from "./room.js";
+import { closeRoom, COMMAND_STOPPED, openRoom, ROOM_LIMITS, runInRoom, SWITCH_OFF_MS, type Room } from "./room.js";
 import { SHARED_IMAGES } from "./sharedImages.js";
 
 const READY_MS = ROOM_LIMITS.readyMs;
@@ -157,8 +157,41 @@ echo hello; echo "exit 0" >&3`]);
     const { room, here, starts } = await roomWith(['echo "failed no-job-disk" >&3; touch "$here/spoke"; exec sleep 600', ANSWERS]);
     const result = runInRoom(room, "echo hello", 5);
     await left(join(here, "spoke"));
-    vi.advanceTimersByTime(25_000);
+    vi.advanceTimersByTime(SWITCH_OFF_MS);
     expect(await result).toMatchObject({ output: "", failure: "no-job-disk" });
     expect(starts()).toBe(1);
+  });
+});
+
+describe("a machine that has ended its command and does not switch itself off", () => {
+  it.each([
+    ["its answer counts", ANSWERS, done],
+    ["its exit code counts", 'echo ready >&3; echo hello; echo "exit 3" >&3', { ...done, exitCode: 3 }],
+    ["its reason counts", 'echo "failed no-job-disk" >&3', { output: "", exitCode: null, guestReady: false, timedOut: false, failure: "no-job-disk" }],
+  ])("is switched off, and %s", async (_what, act, said) => {
+    const { room, here, starts, running } = await roomWith([`${act}; touch "$here/spoke"; exec sleep 600`]);
+    const result = runInRoom(room, "echo hello", 3600);
+    await left(join(here, "spoke"));
+    for (let turn = 0; turn < 100; turn++) await new Promise((next) => setImmediate(next));
+    // It has time to write its disk.
+    vi.advanceTimersByTime(SWITCH_OFF_MS - 1);
+    await new Promise((next) => setImmediate(next));
+    expect(running(1)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(await result).toMatchObject(said);
+    expect(running(1)).toBe(false);
+    expect(starts()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is stopped at once when the job is stopped", async () => {
+    const { room, here, running } = await roomWith([`${ANSWERS}; touch "$here/spoke"; exec sleep 600`]);
+    const stop = new AbortController(), result = runInRoom(room, "echo hello", 3600, [], stop.signal);
+    await left(join(here, "spoke"));
+    for (let turn = 0; turn < 100; turn++) await new Promise((next) => setImmediate(next));
+    stop.abort();
+    expect(await result).toMatchObject({ failure: COMMAND_STOPPED });
+    expect(running(1)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

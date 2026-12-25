@@ -1,3 +1,4 @@
+import { formerProvider } from "../../shared/formerProviders.js";
 import { ownValue } from "../../shared/ownValue.js";
 import { parseStoredSwitch, type ConfigAccess } from "./zeroDataRetentionDefault.js";
 
@@ -6,10 +7,9 @@ import { parseStoredSwitch, type ConfigAccess } from "./zeroDataRetentionDefault
  * The settings list offers only these; Core validates every write.
  */
 export const CROSS_PROVIDER_SLUGS: ReadonlySet<string> = new Set([
-  "grok", "openai", "anthropic", "ollama", "lmstudio", "openai-compatible", "openrouter", "groq",
-  "deepseek", "meta", "qwen", "qwen-token-plan", "ollama-cloud", "cerebras", "zai",
+  "grok", "openai", "anthropic", "ollama", "lmstudio", "openai-compatible", "openrouter", "venice",
+  "abliteration", "groq", "deepseek", "meta", "qwen", "qwen-token-plan", "ollama-cloud", "cerebras", "zai",
   "zai-coding-plan", "gemini", "kimi", "mistral", "nvidia-nim", "minimax", "github",
-  "amazon-bedrock",
 ]);
 
 export const CROSS_PROVIDER_ENABLED_KEY = "agents.cross_provider_enabled";
@@ -70,14 +70,15 @@ export async function loadCrossProviderSettings(config: ConfigAccess): Promise<C
 /**
  * Writes only what changed. The list and the automatic choice go before the
  * switch, so turning the feature on never runs with older settings. Names
- * this build does not know stay in the list.
+ * this build does not know stay in the list; a provider AgenC no longer has
+ * leaves it with the next change.
  */
 export async function saveCrossProviderSettings(
   config: ConfigAccess,
   previous: CrossProviderSettings,
   next: CrossProviderSettings,
 ): Promise<void> {
-  const allowed = [...new Set(next.allowed)];
+  const allowed = [...new Set(next.allowed)].filter((provider) => formerProvider(provider) === undefined);
   if (allowed.length !== previous.allowed.length || allowed.some((provider, index) => provider !== previous.allowed[index])) {
     await config.configSet(CROSS_PROVIDER_ALLOWED_KEY, JSON.stringify(allowed));
   }

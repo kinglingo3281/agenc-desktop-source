@@ -31,7 +31,7 @@ import { EARN_FINISHING, MarketHost, marketSocketPath } from "./marketHost.js";
 
 const node = findOnPath("node", process.env);
 const CAPABILITIES = [EARN_FINISHING, "job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work",
-  "delivery-review-v4", "room-acp-admission-v2"];
+  "delivery-review-v4", "room-model-admission-v1"];
 /** AgenC's connection: about 1.5 Solana calls a second (agenc-protocol rpc-limit.ts). */
 const PACE_MS = 667;
 /** A transaction the network has not seen is polled this often, two calls each time (sdk-ts transport.ts). */

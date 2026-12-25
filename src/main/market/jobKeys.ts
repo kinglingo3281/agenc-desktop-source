@@ -11,12 +11,13 @@
 // A job whose model call was refused for its key tells this door which
 // provider, so Market says which key the seller's jobs need (`onKeyFailure`).
 
-import { keptPlanModel } from "./jobRoom/connected/codex/planModel.js";
 import { paidLoginCurrent, paidTokenMatches, providerAdmissionMatches } from "./paidAgent.js";
+import { AROUND_JOB_MS, checkedChoice, LONGEST_JOB_MS, storedChoice } from "./paidModelChoice.js";
 import type { ReadRoomLaunch } from "./roomLaunch.js";
 import { monotonicMs } from "./jobRoom/bootClock.js";
 import { isPiRoomAgent } from "../../shared/piRoomAgents.js";
 import { isCodexChoice } from "../../shared/paidAgent.js";
+import type { PaidModelChoice } from "../../shared/paidModels.js";
 import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -42,7 +43,7 @@ export interface JobKeysDoor {
 
 export interface JobKeysOptions {
   readonly readLaunch?: ReadRoomLaunch;
-  readonly verifyProvider?: (id: import("../../shared/paidRoomAgents.js").PaidRoomAgent, version: string, token: string, stop: AbortSignal) => Promise<string | null>;
+  readonly verifyProvider?: (id: import("../../shared/paidRoomAgents.js").PaidRoomAgent, version: string, token: string, stop: AbortSignal, held?: PaidModelChoice) => Promise<string | null>;
   readonly lease?: (socket: Socket, version: string) => void;
   /** The chosen agent's login for a room; `check`: the room's check before a claim asks, which is answered within its wait. */
   readonly roomAgent?: (lifetimeMs?: number, check?: boolean) => import("./jobRoom/jobKeysClient.js").JobKeysAnswer["roomAgent"] | Promise<import("./jobRoom/jobKeysClient.js").JobKeysAnswer["roomAgent"]>;
@@ -70,7 +71,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   grok: "xAI Grok", openai: "OpenAI", "openai-compatible": "OpenAI compatible", anthropic: "Anthropic",
   deepseek: "DeepSeek", gemini: "Google Gemini", mistral: "Mistral", openrouter: "OpenRouter", groq: "Groq",
   "ollama-cloud": "Ollama Cloud", kimi: "Kimi (Moonshot)", qwen: "Qwen", minimax: "MiniMax", zai: "Z.AI",
-  "nvidia-nim": "NVIDIA NIM", cerebras: "Cerebras",
+  "nvidia-nim": "NVIDIA NIM", cerebras: "Cerebras", venice: "Venice AI", abliteration: "abliteration.ai",
 };
 
 /** A provider's name as Settings > Providers shows it. */
@@ -110,7 +111,7 @@ export async function serveJobKeys(options: JobKeysOptions): Promise<JobKeysDoor
   const sockets = new Set<Socket>();
 
   const issued = new Map<string, number>();
-  const answer = async (socket: Socket, message: { token?: unknown; method?: unknown; version?: unknown; provider?: unknown; lifetimeMs?: unknown; check?: unknown }): Promise<object> => {
+  const answer = async (socket: Socket, message: { token?: unknown; method?: unknown; version?: unknown; provider?: unknown; lifetimeMs?: unknown; check?: unknown; held?: unknown }): Promise<object> => {
     if (typeof message.token !== "string" || !sameToken(message.token, token)) {
       throw new Error("refused");
     }
@@ -120,19 +121,21 @@ export async function serveJobKeys(options: JobKeysOptions): Promise<JobKeysDoor
       if (!launch || !("check" in launch) || !options.verifyProvider || typeof message.version !== "string") throw new Error("refused");
       const login = await options.roomAgent?.(0, false);
       if (socket.destroyed || !login?.token || login.version !== message.version) throw new Error("refused");
+      const held = message.held === undefined ? undefined : storedChoice(login.id, message.held);
+      if (held === null) throw new Error("refused");
       socket.setTimeout(55_000);
       const stop = new AbortController();
       socket.once("close", () => stop.abort());
       // A selection change writes "stop" on this socket. The room closes it,
       // which also cancels the in-flight provider request.
       options.lease?.(socket, message.version);
-      return { ok: true, problem: await options.verifyProvider(login.id, message.version, login.token, stop.signal) };
+      return { ok: true, problem: await options.verifyProvider(login.id, message.version, login.token, stop.signal, held) };
     }
     const job = launch && !("check" in launch) ? launch : null;
     if (!check && (!job || job.deadline <= monotonicMs())) throw new Error("refused");
     if (message.method === "keys") {
       const lifetime = message.lifetimeMs;
-      if (lifetime !== undefined && (typeof lifetime !== "number" || !Number.isSafeInteger(lifetime) || lifetime < 0 || lifetime > 900_000)) throw new Error("Invalid job lifetime.");
+      if (lifetime !== undefined && (typeof lifetime !== "number" || !Number.isSafeInteger(lifetime) || lifetime < 0 || lifetime > LONGEST_JOB_MS + AROUND_JOB_MS)) throw new Error("Invalid job lifetime.");
       if (job) {
         const now = monotonicMs();
         for (const [key, deadline] of issued) if (deadline <= now) issued.delete(key);
@@ -159,7 +162,7 @@ export async function serveJobKeys(options: JobKeysOptions): Promise<JobKeysDoor
         if (token && (id === "claude-code" || isCodexChoice(id))) {
           const admitted = version && (id === "codex-plan"
             ? paidLoginCurrent(options.folder, version, undefined, token) && paidTokenMatches(options.folder, version, token) &&
-              keptPlanModel(options.folder, version, token)
+              checkedChoice(options.folder, version, id, token)
             : providerAdmissionMatches(options.folder, version, token));
           if (!admitted) return { ok: true, roomAgent: { id: roomAgent.id, version: roomAgent.version, token: null } };
         }

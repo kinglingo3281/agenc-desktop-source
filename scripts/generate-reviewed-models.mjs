@@ -1,8 +1,9 @@
-// Regenerate reviewed additions from Core without changing existing picker rows.
+// Regenerate the picker's rows from Core, and the list of what Core has that tests/core-model-list.test.ts holds the app to.
 // Usage: node scripts/generate-reviewed-models.mjs /path/to/agenc-core/runtime [--refresh-manifest] [provider ...]
+// After a new Core pin: `--refresh-manifest` without a provider takes over every provider's current list.
 // Add only provider/model IDs confirmed by official live evidence to the manifest.
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -46,22 +47,43 @@ for (const provider of selected) {
   if (!refreshManifest && !Object.hasOwn(manifest, provider)) throw new Error(`Provider ${provider} is not in the reviewed manifest.`);
 }
 const core = path => import(pathToFileURL(join(runtime, path)).href);
-const [{ resolveRegisteredModelCatalogEntry }, { resolveReasoningEffort }, { BUILT_IN_PROVIDER_MODEL_CATALOG }, { anthropicSupportsFastMode }] = await Promise.all([
+const [{ REGISTERED_MODEL_CATALOG, resolveRegisteredModelCatalogEntry }, { resolveReasoningEffort },
+  { BUILT_IN_PROVIDER_DEFINITIONS, BUILT_IN_PROVIDER_MODEL_CATALOG, providerLocalModelIdFromCatalog }, { anthropicSupportsFastMode }] = await Promise.all([
   core("src/llm/registry/model-catalog.ts"),
   core("src/llm/reasoning-effort.ts"),
   core("src/llm/registry/provider-info.ts"),
   core("src/llm/providers/anthropic/fast-mode.ts"),
 ]);
+// Rows that carry an end date and nothing else stand outside Core's catalog, in tables beside their provider's models.
+const tables = (await readdir(join(runtime, "src/llm/registry"))).filter(name => name.endsWith("-models.ts")).sort();
+const datedRows = (await Promise.all(tables.map(name => core(`src/llm/registry/${name}`)))).flatMap(table => Object.values(table))
+  .filter(Array.isArray).flat().filter(row => row?.visibility === "none" && row.retiresOn !== undefined);
+// A local server runs whatever is loaded on it: Core's one name for it stands for that, and is no model of a list.
+const LOCAL_SERVERS = new Set(["ollama", "lmstudio", "openai-compatible"]);
+/** Core's own row for exactly this provider and id. A few ids it lists have none: all of Copilot's and some of NVIDIA's. */
+const ownRow = (provider, model) => {
+  const entry = resolveRegisteredModelCatalogEntry({ provider, model });
+  return entry?.provider === provider && entry.model === model ? entry : undefined;
+};
+/** The ids Core lists for a provider, as its API takes them. */
+const listed = provider => BUILT_IN_PROVIDER_MODEL_CATALOG[provider].map(model => providerLocalModelIdFromCatalog(provider, model));
 if (refreshManifest) {
-  if (selected.length === 0) throw new Error("Select providers when refreshing the manifest.");
-  for (const provider of selected) {
-    const models = BUILT_IN_PROVIDER_MODEL_CATALOG[provider];
-    if (!models) throw new Error(`Unknown Core provider ${provider}.`);
+  for (const provider of selected.length > 0 ? selected : Object.keys(BUILT_IN_PROVIDER_DEFINITIONS)) {
+    if (!BUILT_IN_PROVIDER_MODEL_CATALOG[provider]) throw new Error(`Unknown Core provider ${provider}.`);
+    if (LOCAL_SERVERS.has(provider)) continue;
     // Generation refuses a row without tool use, so the manifest leaves it out.
-    manifest[provider] = models.filter(model => {
-      const entry = resolveRegisteredModelCatalogEntry({ provider, model });
-      return entry?.model === model && entry.visibility === "list" && entry.supportsToolUse === true;
+    const wanted = listed(provider).filter(model => {
+      const entry = ownRow(provider, model);
+      return entry === undefined || (entry.visibility === "list" && entry.supportsToolUse === true);
     });
+    // The reviewed order stays, and a new id goes behind the one it follows in Core. Core's default leads a new provider.
+    const before = manifest[provider], first = BUILT_IN_PROVIDER_DEFINITIONS[provider].defaultModel;
+    const order = (before ?? []).filter(model => wanted.includes(model));
+    wanted.forEach((model, index) => {
+      if (!order.includes(model)) order.splice(index === 0 ? 0 : order.indexOf(wanted[index - 1]) + 1, 0, model);
+    });
+    if (before === undefined && order.includes(first)) order.unshift(...order.splice(order.indexOf(first), 1));
+    manifest[provider] = order;
   }
   await writeFile(new URL("./reviewed-models.json", import.meta.url), JSON.stringify(manifest, null, 2) + "\n");
 }
@@ -74,7 +96,7 @@ if (selected.length > 0) {
   if (!existing.includes(`// Core source commit: ${sourceCommit}\n`)) {
     throw new Error("Core pin changed: regenerate all providers before a focused refresh.");
   }
-  const json = existing.match(/export const REVIEWED_MODEL_METADATA = ([\s\S]*) as const;\s*$/)?.[1];
+  const json = existing.match(/export const REVIEWED_MODEL_METADATA = ([\s\S]*?) as const;\n/)?.[1];
   if (json === undefined) throw new Error("Cannot parse the existing generated metadata.");
   metadata = JSON.parse(json);
 }
@@ -82,8 +104,14 @@ for (const [provider, models] of Object.entries(manifest)) {
   if (selected.length > 0 && !selected.includes(provider)) continue;
   metadata[provider] = {};
   for (const model of models) {
-    const entry = resolveRegisteredModelCatalogEntry({ provider, model });
-    if (entry?.model !== model || entry.provider !== provider || entry.visibility !== "list") {
+    const entry = ownRow(provider, model);
+    if (entry === undefined && listed(provider).includes(model)) {
+      // Core lists the id and says nothing else about it, so the row claims nothing either. Its id stands for its name.
+      const effort = resolveReasoningEffort({ provider, model });
+      metadata[provider][model] = { model, label: model, contextWindow: null, efforts: effort.acceptsChatEffort ? effort.levels : [], listedOnly: true };
+      continue;
+    }
+    if (entry?.visibility !== "list") {
       throw new Error(`Core must contain a public catalog entry for ${provider}/${model}.`);
     }
     // An AgenC chat calls tools on every turn, so a reviewed row must take them.
@@ -103,13 +131,38 @@ for (const [provider, models] of Object.entries(manifest)) {
       ...(entry.maxOutputTokensUpperLimit !== undefined ? { maxOutputTokensUpperLimit: entry.maxOutputTokensUpperLimit } : {}),
       ...(exposeEffort ? { efforts: entry.supportedReasoningLevels } : {}),
       ...(exposeEffort && entry.defaultReasoningLevel !== undefined ? { defaultEffort: entry.defaultReasoningLevel } : {}),
-      vision: provider !== "amazon-bedrock" && entry.inputModalities.includes("image"),
+      vision: entry.inputModalities.includes("image"),
       ...(speedTiers.length > 0 ? { speedTiers } : {}),
       // The provider's announced end (Core refuses the model from that day on).
       ...(entry.retiresOn !== undefined ? { retiresOn: entry.retiresOn } : {}),
     };
   }
 }
-const hash = createHash("sha256").update(JSON.stringify(metadata)).digest("hex");
+// What Core has and nobody is offered. A chat or a saved choice can still name one, and then the app says why.
+const unoffered = {};
+for (const entry of [...REGISTERED_MODEL_CATALOG, ...datedRows]) {
+  const ended = entry.visibility !== "list" && entry.retiresOn !== undefined;
+  if (!ended && entry.supportsToolUse === true) continue;
+  (unoffered[entry.provider] ??= {})[entry.model] = { model: entry.model, label: entry.displayName,
+    ...(ended ? { unavailable: true, retiresOn: entry.retiresOn } : {}), ...(entry.supportsToolUse === true ? {} : { noTools: true }),
+    ...(entry.replacedBy !== undefined ? { replacedBy: entry.replacedBy } : {}) };
+}
+const hash = createHash("sha256").update(JSON.stringify([metadata, unoffered])).digest("hex");
 await writeFile(output,
-  `// Generated by scripts/generate-reviewed-models.mjs from reviewed Core catalog entries.\n// Core source commit: ${sourceCommit}\n// Metadata SHA-256: ${hash}\n// Output reservations and upper limits retain Core's existing field meanings.\nexport const REVIEWED_MODEL_METADATA = ${JSON.stringify(metadata, null, 2)} as const;\n`);
+  `// Generated by scripts/generate-reviewed-models.mjs from reviewed Core catalog entries.\n// Core source commit: ${sourceCommit}\n// Metadata SHA-256: ${hash}\n// Output reservations and upper limits retain Core's existing field meanings.\nexport const REVIEWED_MODEL_METADATA = ${JSON.stringify(metadata, null, 2)} as const;\n` +
+  `// Never offered: ended by their provider (\`unavailable\`), or without tool use, which every AgenC turn needs (\`noTools\`).\nexport const UNOFFERED_MODEL_METADATA = ${JSON.stringify(unoffered, null, 2)} as const;\n`);
+
+// Everything Core has, for the test that compares it with what the app offers. One line for a provider's models of a kind.
+const kind = (provider, model) => {
+  const entry = ownRow(provider, model);
+  return LOCAL_SERVERS.has(provider) ? "local" : entry === undefined ? "listed" : entry.visibility !== "list" ? "hidden"
+    : entry.supportsToolUse !== true ? "noTools" : "listed";
+};
+const providers = Object.fromEntries(Object.entries(BUILT_IN_PROVIDER_DEFINITIONS).map(([provider, definition]) => {
+  const models = {};
+  for (const model of listed(provider)) (models[kind(provider, model)] ??= []).push(model);
+  const key = definition.credentials;
+  return [provider, { name: definition.name, defaultModel: definition.defaultModel, baseURL: definition.baseURL,
+    keys: key.kind === "api-key" ? key.apiKey.envVars : key.kind === "aws-sigv4" ? key.accessKeyId.envVars : [], models }];
+}));
+await writeFile(new URL("../tests/fixtures/core-model-list.json", import.meta.url), JSON.stringify({ sourceCommit, providers }, null, 1) + "\n");

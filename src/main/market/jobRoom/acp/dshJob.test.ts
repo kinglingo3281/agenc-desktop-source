@@ -10,7 +10,8 @@ import { dshPermissionPatch } from "../../../outsideAgents/agentPermissions.js";
 import { paidAgentStore, markPaidAgentRefused, paidLoginCurrent } from "../../paidAgent.js";
 import { roomLoginWords, isRoomLoginLine } from "../../../../shared/paidAgent.js";
 import { dshJob, dshMarketBridge } from "./dshJob.js";
-import { acpFirstCallPrices, acpProfiles, gatewayHost, chatPath } from "./profiles.js";
+import { roomBytes } from "../../../../shared/paidModels.js";
+import { acpFirstCallPrices, gatewayHost, chatPath } from "./profiles.js";
 import { acpProxy } from "./proxy.js";
 import { roomAcpSession } from "./session.js";
 import { verifyAcpLogin } from "./verification.js";
@@ -101,8 +102,8 @@ it("checks only the priced DeepSeek model at the pinned catalog", async () => {
   }));
   expect(await verifyAcpLogin("dsh", key, async () => Response.json({ data: [] }))).toBe("unavailable");
   expect(await verifyAcpLogin("dsh", key, async () => Response.json({}, { status: 401 }))).toBe("refused");
-  expect(acpProfiles.dsh).toMatchObject({ model: "deepseek-flash", input: 3000, cached: 60, output: 12000 });
-  expect(acpFirstCallPrices.dsh).toMatchObject({ tokenHold: 131072, baseTicks: 131072 * 12000 });
+  // The least answer at high effort and what the harness itself sends, at DeepSeek's peak prices.
+  expect(acpFirstCallPrices.dsh).toMatchObject({ baseTicks: roomBytes.dsh * 3000 + 16384 * 12000, inputTicksPerByte: 3000 });
 });
 
 const request = {
@@ -152,10 +153,10 @@ it("binds the MCP update to one exact ticket and keeps the command and key out o
 });
 
 it("refuses other routes, models, budget overruns and reflected keys", async () => {
-  const send = vi.fn(async () => Response.json({ usage, choices: [{ finish_reason: "stop", message: { role: "assistant", content: key } }] }));
+  const send = vi.fn(async () => Response.json({ model: dshJob.model, usage, choices: [{ finish_reason: "stop", message: { role: "assistant", content: key } }] }));
   for (const bad of [{ host: "other" }, { authorization: key }, { body: { ...request.body, model: "other" } }])
     expect((await acpProxy("dsh", key, 100, signal, send).request({ ...request, ...bad })).status).toBe(403);
-  expect((await acpProxy("dsh", key, 15, signal, send).request(request)).status).toBe(502);
+  expect((await acpProxy("dsh", key, 1, signal, send).request(request)).status).toBe(502);
   expect(send).not.toHaveBeenCalled();
   expect((await acpProxy("dsh", key, 100, signal, send).request(request)).status).toBe(502);
 });
@@ -169,7 +170,7 @@ it("prices DeepSeek cache hits and sends only the pinned room tool for a streame
   const make = (misses: number) => acpProxy("dsh", key, 100, signal, async (_url, init) => {
     const body = JSON.parse(String(init?.body));
     expect(body.tools.map((tool: { function: { name: string } }) => tool.function.name)).toEqual([dshJob.tool]);
-    expect(body.thinking).toEqual({ type: "disabled" });
+    expect(body).toMatchObject({ thinking: { type: "enabled" }, reasoning_effort: "high" });
     return Response.json({
       model: dshJob.model,
       usage: { prompt_tokens: 40, prompt_cache_hit_tokens: 10, prompt_cache_miss_tokens: misses,

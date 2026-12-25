@@ -136,9 +136,16 @@ export class MiniElement extends MiniNode {
   readonly style: Record<string, unknown> = {
     setProperty(name: string, value: string): void { (this as Record<string, unknown>)[name] = value; },
     removeProperty(name: string): void { delete (this as Record<string, unknown>)[name]; },
+    getPropertyValue(name: string): string { return String((this as Record<string, unknown>)[name] ?? ""); },
   };
   scrollTop = 0;
   readonly scrollHeight = 0;
+  // No layout: every box is empty, as every rect is.
+  readonly offsetWidth = 0;
+  readonly offsetHeight = 0;
+  readonly offsetTop = 0;
+  readonly clientTop = 0;
+  readonly clientHeight = 0;
   selectionStart = 0;
   selectionEnd = 0;
 
@@ -149,6 +156,8 @@ export class MiniElement extends MiniNode {
   value = "";
   get options(): MiniElement[] { return this.querySelectorAll("option"); }
   get tagName(): string { return this.nodeName; }
+  /** The element children, which the chat picker's width measure walks. */
+  get children(): MiniElement[] { return this.childNodes.filter((child): child is MiniElement => child instanceof MiniElement); }
 
   setAttribute(name: string, value: string): void { this.#attributes.set(name.toLowerCase(), String(value)); }
   getAttribute(name: string): string | null { return this.#attributes.get(name.toLowerCase()) ?? null; }

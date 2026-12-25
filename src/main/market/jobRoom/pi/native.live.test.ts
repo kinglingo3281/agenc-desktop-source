@@ -6,16 +6,21 @@ import { expect, it, vi } from "vitest";
 import type { PiRoomAgent } from "../../../../shared/piRoomAgents.js";
 import { checkPiCapture } from "../../../../../tests/fixtures/room-pi/capture.mjs";
 import { extractCapture } from "../../../../../tests/fixtures/room-acp/capture.mjs";
+import { README, repositoryArchive, toldCommands } from "../../../../../tests/fixtures/repository/archive.js";
 import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
+import { answerStream } from "../../../../../tests/fixtures/room-agent/claude-provider.js";
 import { monotonicMs } from "../claimClock.js";
 import { runRoomAgent } from "../connected/run.js";
+import { leftBehind } from "../files.js";
+import { repositoryNote } from "../repository.js";
 import { loadRoomAssets, readyRoomHost } from "../room.js";
 import { object } from "../acp/profiles.js";
+import { startingModels } from "../../../../shared/paidModels.js";
 import { piPins } from "./images.js";
 import { piProfiles } from "./profiles.js";
 
 const mock = vi.hoisted(() => ({ send: vi.fn<typeof fetch>(), trace: [] as unknown[], capture: "" }));
-vi.mock("../connected/upstream.js", () => ({ providerFetch: mock.send }));
+vi.mock("../connected/upstream.js", async original => ({ ...await original<object>(), providerFetch: mock.send }));
 vi.mock("../connected/channel.js", async (original) => {
   const base = await original<typeof import("../connected/channel.js")>();
   return {
@@ -69,35 +74,42 @@ async function job(id: PiRoomAgent, file: boolean) {
   const answer = "Your neighbourhood note is ready.";
   const note = "Welcome to the neighbourhood.";
   const outbox = file ? join(root, "out") : null;
+  const repository = repositoryArchive(), { unpack, commit } = toldCommands(repositoryNote(repository, "/inbox"));
   let calls = 0;
   mock.trace.length = 0;
   mock.capture = evidence ? join(evidence, file ? id + "-file" : id) : "";
   mock.send.mockImplementation(async (url, init) => {
-    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + credential);
+    const headers = new Headers(init?.headers);
+    expect(id === "pi-anthropic" ? headers.get("x-api-key") : headers.get("authorization")?.replace(/^Bearer /, "")).toBe(credential);
     expect(init?.redirect).toBe("error");
     const data = JSON.parse(String(init?.body));
-    expect(data.model).toBe(piProfiles[id].model);
-    if (id === "pi-openai" && String(url) === piProfiles[id].url + "/input_tokens")
+    expect(data.model).toBe(startingModels[id].model.id);
+    if (String(url) === piProfiles[id].url + (id === "pi-openai" ? "/input_tokens" : "/count_tokens"))
       return Response.json({ object: "response.input_tokens", input_tokens: 320 });
     expect(String(url)).toBe(piProfiles[id].url);
-    expect(data.stream).toBe(false);
+    expect(data.stream).toBe(true);
     const tools = data.tools?.map((t: { name: string; function: { name: string } }) =>
-      id === "pi-openai" ? t.name : t.function.name,
+      id === "pi-openai" || id === "pi-anthropic" ? t.name : t.function.name,
     );
     expect(tools).toEqual(["room_bash"]);
     const command = file && calls === 0;
+    if (calls === 1) for (const read of [README.trim(), repository.commit]) expect(String(init?.body)).toContain(read);
     calls++;
     const args = JSON.stringify({
       command:
-        "mkdir -p /work/outbox && printf '%s' 'Welcome to the neighbourhood.' > /work/outbox/welcome.txt",
+        "mkdir -p /work/outbox && printf '%s' 'Welcome to the neighbourhood.' > /work/outbox/welcome.txt && touch /work/outbox/index.html" +
+        ` && ${unpack} && cat /work/repository/README.md && ${commit}`,
     });
+    if (id === "pi-anthropic")
+      return new Response(answerStream({ type: "message", role: "assistant", model: data.model, stop_reason: command ? "tool_use" : "end_turn",
+        content: [command ? { type: "tool_use", id: "toolu_test", name: "room_bash", input: JSON.parse(args) } : { type: "text", text: answer }], usage: { input_tokens: 320, output_tokens: 20 } }));
     if (id === "pi-openai")
       return Response.json({
         model: data.model,
         status: "completed",
         output: [
           command
-            ? { type: "function_call", name: "room_bash", arguments: args, status: "completed" }
+            ? { type: "function_call", call_id: "call_test", name: "room_bash", arguments: args, status: "completed" }
             : {
                 type: "message",
                 role: "assistant",
@@ -140,6 +152,7 @@ async function job(id: PiRoomAgent, file: boolean) {
         seconds: 150,
         roomAgent: { id, token: credential },
         request: file ? "Write welcome.txt in the outbox." : "Write a friendly greeting.",
+        ...(file && { repository }),
         payCents: 150,
         claimSpend: roomClaim(root, 150, 150, id),
         outboxDir: outbox,
@@ -156,7 +169,7 @@ async function job(id: PiRoomAgent, file: boolean) {
       commands: file ? 1 : 0,
       files: file ? 1 : 0,
     });
-    expect(r.ok && r.answer).toContain(answer);
+    expect(r.ok && r.answer).toContain(answer + (file ? leftBehind(["index.html: kind-not-carried"]) : ""));
     expect(calls).toBe(file ? 2 : 1);
     if (outbox) expect(await readFile(join(outbox, (await readdir(outbox))[0]!), "utf8")).toBe(note);
     if (mock.capture)
@@ -178,7 +191,7 @@ async function job(id: PiRoomAgent, file: boolean) {
 for (const id of Object.keys(piProfiles) as PiRoomAgent[])
   it.skipIf(!image)(id + " completes the paid RPC turn in the VM", () => job(id, false), 180000);
 it.skipIf(!image)(
-  "Pi gets one permission and exports its promised file",
+  "Pi gets one permission, opens the buyer's repository and exports its promised file",
   () => job("pi-openai", true),
   180000,
 );

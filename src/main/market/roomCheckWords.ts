@@ -5,7 +5,7 @@
 // file of the room's check reached Settings, Home and Open jobs word for word.
 // It imports nothing of the room's programs (the renderer's typecheck reaches this file through marketHost.ts): the
 // sentences of Codex's checks and of `paidJobKeyProblem` are copied here, and roomCheckSaid.test.ts holds them equal.
-import { CODEX_PLAN_UNAVAILABLE, isRoomLoginLine, readRoomLoginRecord, roomLoginWords } from "../../shared/paidAgent.js";
+import { CHOOSE_MODEL_AGAIN, CODEX_PLAN_UNAVAILABLE, isRoomLoginLine, LOGIN_LACKS_MODEL, readRoomLoginRecord, roomLoginWords } from "../../shared/paidAgent.js";
 import { cleanFailureLine } from "./jobFailure.js";
 import { managedSettingsLine, managedSettingsRoot } from "./jobRoom/managedSettings.js";
 import { roomCheckText } from "./roomNotReady.js";
@@ -14,6 +14,9 @@ import { roomCheckText } from "./roomNotReady.js";
 export const CODEX_CHECK_SENTENCES: readonly string[] = [
   "Codex could not verify this key.",
   "Codex could not verify access to the plan model.",
+  "The ChatGPT plan does not offer the model chosen for paid jobs. Choose another model or agent in Settings > Market.",
+  "The ChatGPT plan does not offer the chosen model at this effort. Choose another effort in Settings > Market.",
+  // What a check of an earlier version kept, when a plan listed none of the models it could use.
   "The ChatGPT plan does not offer a model AgenC can use for paid jobs. Choose another agent in Settings > Market.",
 ];
 /** `paidJobKeyProblem`'s two sentences (jobRoom/job.ts). */
@@ -45,6 +48,8 @@ const ROOM_SENTENCES: ReadonlySet<string> = new Set([
   ROOM_NEEDS_UPDATE,
   "This model exceeds the claim token limit.",
   "The provider could not verify this login and model.",
+  CHOOSE_MODEL_AGAIN,
+  LOGIN_LACKS_MODEL,
   ...CODEX_CHECK_SENTENCES,
   ...KEY_PROBLEM_SENTENCES,
 ].map(roomCheckText));

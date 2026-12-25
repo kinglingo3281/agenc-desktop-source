@@ -56,6 +56,10 @@ export interface SelectOption {
   readonly disabled?: boolean;
 }
 
+/** Beside a search field the entries are a list of their own, which scrolls under the field. */
+const within = (search: boolean, id: string, label: string | undefined, entries: ReactNode): ReactNode =>
+  search ? <div className="select-list" id={id} role="listbox" aria-label={label} aria-labelledby={label ? undefined : `${id}-value`}>{entries}</div> : entries;
+
 const ORIGIN_STYLE: CSSProperties = { position: "fixed", top: 0, left: 0, width: 0, height: 0, visibility: "hidden", pointerEvents: "none" };
 
 export function Select({
@@ -65,6 +69,7 @@ export function Select({
   ariaLabel,
   disabled = false,
   className,
+  search,
 }: {
   readonly value: string;
   readonly options: readonly SelectOption[];
@@ -74,8 +79,15 @@ export function Select({
   readonly disabled?: boolean;
   /** Added to the root, for a caller's own sizing. */
   readonly className?: string;
+  /** For a long list: a field above the entries, with these words, that leaves only the entries with every word typed. */
+  readonly search?: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = search === undefined || words.length === 0 ? options
+    : options.filter((option) => { const text = `${option.label} ${option.value}`.toLowerCase(); return words.every((word) => text.includes(word)); });
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const look = timelineEnabled();
   useEffect(() => {
     if (disabled) setOpen(false);
@@ -91,9 +103,9 @@ export function Select({
   const current = options.find((option) => option.value === value);
   const [active, setActive] = useState<string | null>(null);
   const tabStop = active ?? current?.value ?? options[0]?.value;
-  /** The entries that can be picked, in the order of `options`. */
+  /** The entries that can be picked, in the order they are shown. */
   const pickable = (): HTMLButtonElement[] => Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [])
-    .filter((_, index) => options[index]?.disabled !== true);
+    .filter((_, index) => shown[index]?.disabled !== true);
   // Placed before the first paint, and again whenever the window resizes or a box around the trigger scrolls.
   useLayoutEffect(() => {
     if (!open) {
@@ -142,8 +154,12 @@ export function Select({
   useEffect(() => {
     if (open) {
       const entries = pickable();
-      (entries.find(entry => entry.getAttribute("aria-selected") === "true") ?? entries[0])?.focus();
-    } else setActive(null);
+      const chosen = entries.find(entry => entry.getAttribute("aria-selected") === "true") ?? entries[0];
+      if (searchRef.current === null) { chosen?.focus(); return; }
+      // The chosen one shows, and the first key goes to the field.
+      chosen?.scrollIntoView?.({ block: "nearest" });
+      searchRef.current.focus({ preventScroll: true });
+    } else { setActive(null); setQuery(""); }
   }, [open]);
 
   useEffect(() => {
@@ -173,15 +189,26 @@ export function Select({
       event.preventDefault(); event.stopPropagation(); setOpen(false);
       rootRef.current?.querySelector<HTMLButtonElement>(".select-trigger")?.focus();
     }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const typing = open && document.activeElement === searchRef.current && searchRef.current !== null;
+    if (typing && event.key === "Enter") {
+      event.preventDefault();
+      const first = shown.find((option) => option.disabled !== true);
+      if (words.length > 0 && first !== undefined) choose(first);
+      return;
+    }
+    // In the field Home and End move the caret.
+    if (!["ArrowDown", "ArrowUp", ...(typing ? [] : ["Home", "End"])].includes(event.key)) return;
     event.preventDefault();
     if (disabled) return;
     if (!open) { setOpen(true); return; }
     const buttons = pickable();
+    if (buttons.length === 0) return;
     const currentIndex = buttons.findIndex(button => button === document.activeElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+    // Up from the first entry leads back to the field.
+    if (searchRef.current !== null && event.key === "ArrowUp" && currentIndex === 0) { searchRef.current.focus(); return; }
+    const next = event.key === "Home" ? 0 : event.key === "End" || (currentIndex < 0 && event.key === "ArrowUp") ? buttons.length - 1
       : (currentIndex + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-    const option = options.filter((each) => each.disabled !== true)[next];
+    const option = shown.filter((each) => each.disabled !== true)[next];
     if (option) setActive(option.value);
     buttons[next]?.focus();
   };
@@ -211,10 +238,15 @@ export function Select({
       </button>
       {open && <span ref={originRef} aria-hidden="true" style={ORIGIN_STYLE} />}
       {open && (
-        <div className="select-menu" id={menuId} role="listbox" aria-label={ariaLabel}
-          aria-labelledby={ariaLabel ? undefined : `${menuId}-value`} ref={menuRef}
+        <div className={search === undefined ? "select-menu" : "select-menu has-search"} ref={menuRef}
+          {...(search === undefined ? { id: menuId, role: "listbox", "aria-label": ariaLabel, "aria-labelledby": ariaLabel ? undefined : `${menuId}-value` } : {})}
           {...(place !== null ? { style: layerStyle(place), "data-side": place.up ? "top" : "bottom" } : {})}>
-          {options.map((option) => (
+          {search !== undefined && (
+            <input ref={searchRef} type="search" className="select-search" aria-label={search} placeholder={search} aria-controls={menuId}
+              autoComplete="off" spellCheck={false} value={query} onChange={(event) => { setQuery(event.target.value); setActive(null); }} />
+          )}
+          {within(search !== undefined, menuId, ariaLabel, <>
+          {shown.map((option) => (
             <button
               type="button"
               key={option.value}
@@ -237,6 +269,8 @@ export function Select({
               {option.value === value && <span className="select-check" aria-hidden="true">✓</span>}
             </button>
           ))}
+          </>)}
+          {shown.length === 0 && <p className="select-none" role="status">Nothing found.</p>}
         </div>
       )}
     </div>

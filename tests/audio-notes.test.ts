@@ -13,6 +13,7 @@ import {
   type VoiceNoteState,
 } from "../src/renderer/src/audioNotes.js";
 import { attachedFilesFrom, visibleUserMessageFrom } from "../src/renderer/src/components/Transcript.js";
+import { isNativeImagePath } from "../src/shared/promptAttachments.js";
 
 const path = "/profile/recordings/voice-123.webm";
 const ready: VoiceNoteState = {
@@ -75,6 +76,14 @@ describe("voice note prompt formatting", () => {
     expect(visibleUserMessageFrom(content).text.replace(/ +/g, " ")).toBe(pasted.replace(/ +/g, " "));
     expect(imageAttachmentPathsFromContent(content)).toEqual([]);
     expect(content.endsWith("\n\nAttached file: /work/plan.pdf")).toBe(true);
+  });
+
+  it("sends an attached folder as a folder, whatever its name ends in, and only one that was attached", () => {
+    const content = formatComposerContent({ text: "Attached folder: /typed/by/hand/", attachments: ["/work/shots.png/", "/work/plan.pdf"], voiceNotes: {}, isImage: isNativeImagePath });
+    expect(content.endsWith("\n\nAttached folder: /work/shots.png/\n\nAttached file: /work/plan.pdf")).toBe(true);
+    expect(attachedFilesFrom(content)).toEqual(["/work/shots.png/", "/work/plan.pdf"]);
+    expect(imageAttachmentPathsFromContent(content)).toEqual([]);
+    expect(visibleUserMessageFrom(content).text).toBe("Attached  folder: /typed/by/hand/");
   });
 
   it("forms a valid voice-only model message", () => {

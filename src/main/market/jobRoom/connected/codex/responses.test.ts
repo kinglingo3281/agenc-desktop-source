@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CODEX_PLAN_OUTPUT, CODEX_PRICE, codexPlanInputBound } from "../../../../../vendor/agenc-wallet/codex-allowance.js";
+import { callTicks, leastAnswer, startingModels } from "../../../../../shared/paidModels.js";
+import { CLAIM_CALLS, CLAIM_TOKENS } from "../../modelCall.js";
 import { checkCodexPlan, checkCodexKey, createCodexProxy, MODEL, NO_PLAN_MODEL } from "./responses.js";
 import { monotonicMs } from "../../claimClock.js";
 import { streamReply } from "../../../../../../tests/fixtures/codex-room/provider.js";
@@ -25,18 +26,33 @@ const message = (text: string) => ({
   role: "assistant",
   content: [{ type: "output_text", text }],
 });
+it("checks a key with the chosen model and effort, for free", async () => {
+  const send = vi.fn<typeof fetch>(async () => Response.json({ input_tokens: 5 }));
+  const choice = { model: { ...startingModels["codex-api"].model, id: "gpt-6.2-sol" }, effort: "xhigh" as const };
+  await expect(checkCodexKey(token, new AbortController().signal, vi.fn(), send, choice)).resolves.toBeUndefined();
+  expect(send).toHaveBeenCalledOnce();
+  expect(String(send.mock.calls[0]![0])).toBe("https://api.openai.com/v1/responses/input_tokens");
+  expect(JSON.parse(String(send.mock.calls[0]![1]!.body))).toEqual({ model: "gpt-6.2-sol", input: "Ready.", reasoning: { effort: "xhigh" } });
+  // A key that may not use the model.
+  const refused = vi.fn();
+  await expect(checkCodexKey(token, new AbortController().signal, refused, async () => Response.json({ error: { code: "model_not_found" } }, { status: 404 }), choice)).rejects.toThrow(/could not verify this key/);
+  expect(refused).not.toHaveBeenCalled();
+});
 it("keeps a provider's readiness diagnostic out of the wallet report", async () => {
   const send = async (): Promise<Response> => { throw new Error(token); };
   await expect(checkCodexKey(token, new AbortController().signal, vi.fn(), send))
     .rejects.toThrow(/^Codex could not verify this key\.$/);
 });
 
+const SNAPSHOT = startingModels["codex-api"];
+/** GPT-5.4 mini: 0.75, 0.075 and 4.50 dollars for a million tokens, and a tenth more for a region. */
+const COST = Math.ceil((100 * 7_500 + 20 * 750 + 12 * 45_000) * 1.1) / 1e10;
 // A plan job here runs on the API's snapshot, which a plan may still list (the plan's own models: planModel.test.ts).
 function setup(mode: "codex-api" | "codex-plan", cents = 100, output = [message("Welcome")], limits = {}) {
   const send = vi.fn<typeof fetch>(async (url) =>
     String(url).endsWith("/input_tokens") ? Response.json({ input_tokens: 30 }) : streamReply(output),
   );
-  const proxy = createCodexProxy(mode, token, cents, new AbortController().signal, send, { ...(mode === "codex-plan" && { model: MODEL }), ...limits });
+  const proxy = createCodexProxy(mode, token, cents, new AbortController().signal, send, { ...(mode === "codex-plan" && { model: MODEL, choice: SNAPSHOT }), ...limits });
   return { proxy, send };
 }
 describe("the paid Codex provider", () => {
@@ -45,32 +61,50 @@ describe("the paid Codex provider", () => {
     const reply = await proxy.request(input);
     expect(reply.status).toBe(200);
     expect(reply.body).toContain("Welcome");
-    expect(send.mock.calls.map((call) => String(call[0]))).toEqual([
-      "https://api.openai.com/v1/responses/input_tokens",
-      "https://api.openai.com/v1/responses",
-    ]);
-    const opts = send.mock.calls[1]![1]!;
+    expect(send.mock.calls.map((call) => String(call[0]))).toEqual(["https://api.openai.com/v1/responses"]);
+    const opts = send.mock.calls[0]![1]!;
     expect(opts.redirect).toBe("error");
     expect(opts.headers).toMatchObject({ authorization: "Bearer " + token });
     expect(JSON.parse(String(opts.body))).toMatchObject({
       model: MODEL,
       store: false,
       stream: true,
-      max_output_tokens: 8192,
+      reasoning: { effort: "none" },
+      include: ["reasoning.encrypted_content"],
     });
+    // As much answer as 12 cents pay for, beside the bytes of the request.
+    const { max_output_tokens } = JSON.parse(String(opts.body));
+    expect(max_output_tokens).toBeGreaterThan(20_000);
+    expect(callTicks("codex-api", SNAPSHOT.model, 0, max_output_tokens)).toBeLessThanOrEqual(12 * 100_000_000);
     expect(proxy.finished()).toBe(true);
-    expect(proxy.costUsd()).toBeCloseTo((100 * 0.75 + 20 * 0.075 + 12 * 4.5) / 1e6, 12);
+    expect(proxy.costUsd()).toBeCloseTo(COST, 12);
+  });
+  it("asks OpenAI for its free count only where the bytes of a request do not fit into what is left", async () => {
+    const large = { ...input, body: { ...input.body, input: [{ role: "user", content: "word ".repeat(60_000) }] } };
+    // 300 KB may be 300,000 tokens, 24.8 cents. OpenAI counts 60,000.
+    const { proxy, send } = setup("codex-api", 12);
+    send.mockResolvedValueOnce(Response.json({ input_tokens: 60_000 }));
+    expect((await proxy.request(large)).status).toBe(200);
+    expect(send.mock.calls.map((call) => String(call[0]).split("/").at(-1))).toEqual(["input_tokens", "responses"]);
+    expect(JSON.parse(String(send.mock.calls[0]![1]!.body))).toMatchObject({ model: MODEL, reasoning: { effort: "none" } });
+    const { max_output_tokens } = JSON.parse(String(send.mock.calls[1]![1]!.body));
+    expect(callTicks("codex-api", SNAPSHOT.model, 66_064, max_output_tokens)).toBeLessThanOrEqual(12 * 100_000_000);
+    expect(callTicks("codex-api", SNAPSHOT.model, 66_064, max_output_tokens + 1)).toBeGreaterThan(12 * 100_000_000);
+    // Too much by the count as well: nothing is asked.
+    const poor = setup("codex-api", 8);
+    poor.send.mockResolvedValueOnce(Response.json({ input_tokens: 60_000 }));
+    expect((await poor.proxy.request(large)).status).toBe(502);
+    expect(poor.send).toHaveBeenCalledOnce();
+    expect(poor.proxy.problem()).toBe("the next model call does not fit the job's allowance");
   });
   it("prices a plan call from the request it sends, and sends none its job cannot pay for", async () => {
     const probe = setup("codex-plan", 100);
     expect((await probe.proxy.request(input)).status).toBe(200);
-    // The bound of the request without how it is sent, the route's margin and the plan's answer ceiling.
+    // The bytes of the request without how it is sent, the route's margin and the least answer of the effort.
     const sent = JSON.parse(String(probe.send.mock.calls[0]![1]!.body));
-    delete sent.store;
-    delete sent.stream;
-    const units = codexPlanInputBound(Buffer.byteLength(JSON.stringify(sent))) * CODEX_PRICE.input + CODEX_PLAN_OUTPUT * CODEX_PRICE.output;
-    const cents = Math.ceil(units / CODEX_PRICE.cent);
-    expect(cents).toBeLessThanOrEqual(4);
+    for (const field of ["store", "stream", "include"]) delete sent[field];
+    const cents = Math.ceil(callTicks("codex-plan", SNAPSHOT.model, Buffer.byteLength(JSON.stringify(sent)) + 2_048, leastAnswer(SNAPSHOT)) / 100_000_000);
+    expect(cents).toBeLessThanOrEqual(5);
     const short = setup("codex-plan", cents - 1);
     expect((await short.proxy.request(input)).status).not.toBe(200);
     expect(short.send).not.toHaveBeenCalled();
@@ -107,7 +141,7 @@ describe("the paid Codex provider", () => {
   });
   it("refuses a plan token with no account claim before any request", async () => {
     const send = vi.fn<typeof fetch>(async () => streamReply([message("Welcome")]));
-    const proxy = createCodexProxy("codex-plan", "practice-only-host-credential-42", 100, new AbortController().signal, send, { model: MODEL });
+    const proxy = createCodexProxy("codex-plan", "practice-only-host-credential-42", 100, new AbortController().signal, send, { model: MODEL, choice: SNAPSHOT });
     expect((await proxy.request(input)).status).not.toBe(200);
     expect(send).not.toHaveBeenCalled();
   });
@@ -131,7 +165,6 @@ describe("the paid Codex provider", () => {
       [{ type: "function_call", name: "room_shell", call_id: "call_room", arguments: '{"command":"' + command + '"}' }],
     ]) {
       const { proxy, send } = setup("codex-api");
-      send.mockResolvedValueOnce(Response.json({ input_tokens: 30 }));
       send.mockResolvedValueOnce(streamReply(output));
       expect((await proxy.request(input)).status).toBe(502);
       expect(proxy.costUsd()).toBeGreaterThan(0);
@@ -173,19 +206,22 @@ describe("Codex claim limits", () => {
     expect(JSON.stringify([...states])).not.toContain(token.slice(0, 8));
   });
   it("keeps counted attempts and previous tokens across revisions", async () => {
-    // A plan call holds its request's bound and the plan's answer ceiling of the claim's million tokens.
     for (const [tokens, calls] of [
-      [0, 64],
-      [1_000_000 - CODEX_PLAN_OUTPUT, 1],
+      [0, CLAIM_CALLS],
+      [CLAIM_TOKENS, 1],
     ]) {
       const meter = { tokens: tokens!, calls: calls!, record: vi.fn() };
       const { proxy, send } = setup("codex-plan", 200, [message("Owed")], { meter });
       expect((await proxy.request(input)).status).not.toBe(200);
       expect(send).not.toHaveBeenCalled();
-      if (calls === 1) expect(meter.record).toHaveBeenCalledWith(tokens, 2);
     }
+    // Past the old fixed limits of a claim the job's money still decides alone.
+    const meter = { tokens: 5_000_000, calls: 200, record: vi.fn() };
+    const { proxy } = setup("codex-plan", 200, [message("Paid")], { meter });
+    expect((await proxy.request(input)).status).toBe(200);
+    expect(meter.record).toHaveBeenLastCalledWith(5_000_132, 201);
   });
-  it("refuses additional spending after an incomplete stream and keeps the unknown reservation", async () => {
+  it("refuses additional spending after an incomplete stream and counts all that its call held", async () => {
     const recordUsage = vi.fn(),
       meter = { tokens: 4, calls: 3, record: vi.fn() };
     const { proxy, send } = setup("codex-plan", 100, [message("ok")], { recordUsage, meter });
@@ -195,8 +231,9 @@ describe("Codex claim limits", () => {
       }),
     );
     expect((await proxy.request(input)).body).not.toContain("partial");
-    expect(recordUsage).toHaveBeenLastCalledWith(null);
-    expect(meter.record).toHaveBeenLastCalledWith(1_000_000, 4);
+    expect(recordUsage.mock.calls).toEqual([[null], [proxy.costUsd()]]);
+    expect(proxy.costUsd()).toBeCloseTo(0.6357, 4);
+    expect(meter.record.mock.calls).toEqual([[4, 4], [CLAIM_TOKENS, 4], [expect.any(Number), 4]]);
     await proxy.request(input);
     expect(send).toHaveBeenCalledTimes(1);
     expect(proxy.finished()).toBe(false);
@@ -212,16 +249,16 @@ describe("Codex claim limits", () => {
     });
     expect((await proxy.request(input)).status).not.toBe(200);
     expect(recordUsage).toHaveBeenLastCalledWith(cost);
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it("stops between the API count and inference on a switch and sends zero on an expired claim", async () => {
     let current = true;
-    const { proxy, send } = setup("codex-api", 100, [message("ok")], { current: () => current });
+    const { proxy, send } = setup("codex-api", 5, [message("ok")], { current: () => current });
     send.mockImplementationOnce(async () => {
       current = false;
       return Response.json({ input_tokens: 11 });
     });
-    expect((await proxy.request(input)).status).not.toBe(200);
+    expect((await proxy.request({ ...input, body: { ...input.body, input: [{ role: "user", content: "a".repeat(100_000) }] } })).status).not.toBe(200);
     expect(send).toHaveBeenCalledTimes(1);
     const expired = setup("codex-plan", 100, [message("ok")], { deadline: monotonicMs() - 1 });
     await expired.proxy.request(input);
@@ -237,7 +274,7 @@ describe("Codex claim limits", () => {
       begin();
       return new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(new Error("stopped"))));
     });
-    const proxy = createCodexProxy("codex-plan", token, 100, stop.signal, send, { model: MODEL });
+    const proxy = createCodexProxy("codex-plan", token, 100, stop.signal, send, { model: MODEL, choice: SNAPSHOT });
     const pending = proxy.request(input);
     await started;
     expect((await proxy.request(input)).status).toBe(403);
@@ -275,7 +312,8 @@ describe("Codex claim limits", () => {
   it("marks a denied credential and hides upstream diagnostics", async () => {
     const onLoginRefused = vi.fn();
     const { proxy, send } = setup("codex-api", 100, [message("ok")], { onLoginRefused });
-    send.mockResolvedValueOnce(new Response(token, { status: 403 }));
+    // The key's own check is refused as well.
+    send.mockResolvedValueOnce(new Response(token, { status: 403 })).mockResolvedValueOnce(new Response(token, { status: 403 }));
     expect((await proxy.request(input)).body).not.toContain(token);
     expect(onLoginRefused).toHaveBeenCalledOnce();
     expect(proxy.loginRefused()).toBe(true);
@@ -286,7 +324,7 @@ it.each([401, 403])("records refusal %i before an unreadable response body", asy
   const onLoginRefused = vi.fn();
   const {proxy, send} = setup("codex-api", 100, undefined, {onLoginRefused});
   const body = new ReadableStream({cancel() { throw new Error("Broken connection"); }});
-  send.mockResolvedValueOnce(new Response(body, {status}));
+  send.mockResolvedValueOnce(new Response(body, {status})).mockResolvedValueOnce(new Response(null, {status}));
   expect((await proxy.request(input)).status).toBe(502);
   expect(onLoginRefused).toHaveBeenCalledOnce();
   expect(proxy.loginRefused()).toBe(true);
@@ -299,43 +337,36 @@ it("records exact usage from a terminal incomplete turn without delivering outpu
   send.mockResolvedValueOnce(new Response(response.replaceAll("completed","incomplete"),{headers:{"content-type":"text/event-stream"}}));
   expect((await proxy.request(input)).status).toBe(502);
   expect(proxy.finished()).toBe(false);
-  expect(recordUsage).toHaveBeenLastCalledWith(expect.closeTo((100*.75+20*.075+12*4.5)/1e6,10));
+  expect(recordUsage).toHaveBeenLastCalledWith(expect.closeTo(COST,10));
   expect(record).toHaveBeenLastCalledWith(139,2);
 });
 
 it("checks the boot clock again before dispatch after a suspended count", async () => {
   let clock = monotonicMs();
-  const {proxy, send} = setup("codex-api",100,undefined,{deadline:clock+30_000,now:()=>clock});
+  const {proxy, send} = setup("codex-api",5,undefined,{deadline:clock+30_000,now:()=>clock});
   send.mockImplementationOnce(async()=>{clock+=120_000; return Response.json({input_tokens:10});});
-  expect((await proxy.request(input)).status).not.toBe(200);
+  expect((await proxy.request({...input,body:{...input.body,input:[{role:"user",content:"a".repeat(100_000)}]}})).status).not.toBe(200);
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it("holds the first API envelope to the size that the wallet admitted", async () => {
-  const {proxy,send}=setup("codex-api",100,undefined,{firstPrompt:"short"});
-  const body={...input.body,instructions:"x".repeat(4096)};
-  expect((await proxy.request({...input,body})).status).not.toBe(200);
-  expect(send).not.toHaveBeenCalled();
-});
-
-it("keeps the reservation when a terminal count exceeds the requested limits", async () => {
+it("keeps the reservation when an answer reports more use than its call held", async () => {
   const recordUsage = vi.fn(), record = vi.fn();
-  const {proxy,send} = setup("codex-plan",100,undefined,{recordUsage,meter:{tokens:0,calls:0,record}});
+  const {proxy,send} = setup("codex-plan",20,undefined,{recordUsage,meter:{tokens:0,calls:0,record}});
   const response = {model:MODEL,status:"incomplete",usage:{
     input_tokens:300000,output_tokens:1,total_tokens:300001,input_tokens_details:{cached_tokens:0}}};
   send.mockResolvedValueOnce(new Response("data: "+JSON.stringify({type:"response.incomplete",response})+"\n\n",
     {headers:{"content-type":"text/event-stream"}}));
   expect((await proxy.request(input)).status).toBe(502);
   expect(recordUsage).toHaveBeenLastCalledWith(null);
-  expect(record).toHaveBeenLastCalledWith(1_000_000,1);
+  expect(record).toHaveBeenLastCalledWith(CLAIM_TOKENS,1);
 });
 
-it.each([401, 403])("restores measured use and keeps the attempt after inference refuses with %s", async status => {
+it.each([[401, 401], [403, 403], [403, 200]])("restores measured use and keeps the attempt after inference refuses with %s and the key's check answers %s", async (status, check) => {
   const record = vi.fn(), recordUsage = vi.fn(), refusal = vi.fn();
   const {proxy,send} = setup("codex-api", 200, [message("ok")], {meter:{tokens:123,calls:4,record},recordUsage,onLoginRefused:refusal});
-  send.mockResolvedValueOnce(Response.json({input_tokens:5})).mockResolvedValueOnce(new Response(null,{status}));
+  send.mockResolvedValueOnce(new Response(null,{status})).mockResolvedValueOnce(Response.json({input_tokens:9},{status:check}));
   expect((await proxy.request(input)).status).toBe(502);
-  expect(refusal).toHaveBeenCalledOnce();
+  expect(refusal).toHaveBeenCalledTimes(check === 200 ? 0 : 1);
   expect(record).toHaveBeenLastCalledWith(123,5);
   expect(recordUsage).toHaveBeenLastCalledWith(0);
 });
@@ -349,40 +380,11 @@ it("authenticates a cached plan grant using the provider catalog before inferenc
   // A plan that lists the API key's snapshot: the check's test request to it gets the standard request and answer.
   send.mockResolvedValueOnce(Response.json({models:[{slug:MODEL,visibility:"list"}]}))
     .mockResolvedValueOnce(streamReply([message("ready")], MODEL, MODEL));
-  await expect(checkCodexPlan(token,signal,refused,send)).resolves.toBe(MODEL);
+  await expect(checkCodexPlan(token,signal,refused,send,SNAPSHOT)).resolves.toBe(MODEL);
   expect(JSON.parse(String(send.mock.calls[2]![1]!.body))).toMatchObject({model:MODEL, tools:[{type:"namespace", name:"room"}]});
   // A plan that answers with its catalog and lists none of the allowed models says so, not that the login failed.
   send.mockResolvedValueOnce(Response.json({models:[{slug:"another-model",visibility:"list"},{slug:MODEL,visibility:"hide"}]}));
-  await expect(checkCodexPlan(token,signal,refused,send)).rejects.toThrow(NO_PLAN_MODEL);
+  await expect(checkCodexPlan(token,signal,refused,send,SNAPSHOT)).rejects.toThrow(NO_PLAN_MODEL);
   expect(refused).toHaveBeenCalledOnce();
 });
 
-it("keeps the next answer affordable when sizing the file tool turn", async () => {
-  const {proxy,send}=setup("codex-api",3,[message("ok")],{requiresFile:true,firstPrompt:"x".repeat(7600)});
-  const req={...input,body:{...input.body,input:[{role:"user",content:"x".repeat(7600)}]}};
-  expect((await proxy.request(req)).status).toBe(200);
-  const cap=JSON.parse(String(send.mock.calls[1]![1]!.body)).max_output_tokens;
-  const bytes=Buffer.byteLength(String(send.mock.calls[0]![1]!.body));
-  const reservedReplay=Math.ceil((bytes+4096)*1.1)+64;
-  expect((bytes+64)*30+cap*180+reservedReplay*30+16*180).toBeLessThanOrEqual(3*400000);
-});
-
-it("finishes the required answer after a measured tool turn with a long transcript", async () => {
-  const request = "x".repeat(7600);
-  const {proxy,send}=setup("codex-api",3,undefined,{requiresFile:true,firstPrompt:request});
-  const turn={...input,body:{...input.body,input:[{role:"user",content:request}]}};
-  const call={type:"function_call",name:"room_shell",arguments:JSON.stringify({command:"true"}),call_id:"local_tool"};
-  const toolReply=await streamReply([call]).text();
-  send.mockResolvedValueOnce(Response.json({input_tokens:6000})).mockResolvedValueOnce(
-    new Response(toolReply.replace('"input_tokens":120','"input_tokens":6000').replace('"total_tokens":132','"total_tokens":6012'),
-      {headers:{"content-type":"text/event-stream"}}));
-  expect((await proxy.request(turn)).status).toBe(200);
-  const result={type:"function_call_output",call_id:call.call_id,output:"a".repeat(20_000)};
-  const follow={...turn,body:{...turn.body,input:[...turn.body.input,call,result]}};
-  expect((await proxy.request(follow)).status).toBe(200);
-  expect(proxy.finished()).toBe(true);
-  const wire=JSON.parse(String(send.mock.calls.at(-1)![1]!.body));
-  expect(wire.input[0].content).toBe(request);
-  expect(wire.input.at(-1)).toMatchObject({type:"function_call_output",call_id:call.call_id,output:"a".repeat(400)});
-  expect(proxy.costUsd()).toBeLessThan(0.03);
-});

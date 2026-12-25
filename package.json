@@ -1,7 +1,7 @@
 {
   "name": "agenc-desktop",
   "productName": "AgenC",
-  "version": "0.1.42",
+  "version": "0.1.44",
   "description": "AI workspace for code and projects",
   "homepage": "https://agenc.ag",
   "license": "AGPL-3.0-only",

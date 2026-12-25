@@ -90,20 +90,11 @@ export const PROVIDER_ENV_GROUPS: readonly ProviderEnvironmentGroup[] = Object.f
   { provider: "zai", keys: ["ZAI_API_KEY"], baseUrls: ["ZAI_BASE_URL"] },
   { provider: "zai-coding-plan", keys: ["ZAI_CODING_PLAN_API_KEY"], baseUrls: ["ZAI_CODING_PLAN_BASE_URL"] },
   { provider: "github", keys: ["GITHUB_TOKEN", "GH_TOKEN"], baseUrls: ["GITHUB_BASE_URL"] },
-  {
-    provider: "amazon-bedrock",
-    keys: [
-      "AWS_BEDROCK_ACCESS_KEY_ID",
-      "AWS_ACCESS_KEY_ID",
-      "AWS_BEDROCK_SECRET_ACCESS_KEY",
-      "AWS_SECRET_ACCESS_KEY",
-      "AWS_BEDROCK_SESSION_TOKEN",
-      "AWS_SESSION_TOKEN",
-    ],
-    baseUrls: ["AWS_BEDROCK_BASE_URL"],
-    // The region picks the regional endpoint host.
-    companions: ["AWS_BEDROCK_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"],
-  },
+  // Last: where nobody named a provider, the first one here with a key is taken (market/paidJobModel.ts, web/host.ts),
+  // and a key for one of these two must not move a computer off the provider it runs on.
+  { provider: "venice", keys: ["VENICE_API_KEY"], baseUrls: ["VENICE_BASE_URL"] },
+  // Both key names go with the one base URL (llm/registry/abliteration-models.ts).
+  { provider: "abliteration", keys: ["ABLIT_KEY", "ABLITERATION_API_KEY"], baseUrls: ["ABLITERATION_BASE_URL"] },
 ]);
 
 /** Provider credentials that Core accepts as canonical per-session env. */
@@ -115,17 +106,20 @@ export const PROVIDER_SECRET_ENV_NAMES: readonly string[] = Object.freeze([
   ),
 ]);
 
+/** The names a key is saved under in the app (keystore.ts): every credential above. Settings offers no other name. */
+export const PROVIDER_KEY_SLOTS: ReadonlySet<string> = new Set(PROVIDER_SECRET_ENV_NAMES);
+
 /**
- * The names a key is saved under in the app (keystore.ts): every credential
- * above, and those of two providers Core lists that are not paired here yet
- * (Venice AI and abliteration.ai). Settings offers no other name.
+ * Credentials of a provider AgenC no longer has: Amazon Bedrock, taken out with 0.1.44. No chat gets one and none is
+ * saved, but people still have them in their environment, so they stay hidden from other programs like every key above.
  */
-export const PROVIDER_KEY_SLOTS: ReadonlySet<string> = new Set([
-  ...PROVIDER_SECRET_ENV_NAMES,
-  "VENICE_API_KEY",
-  "ABLIT_KEY",
-  "ABLITERATION_API_KEY",
-]);
+const FORMER_PROVIDER_SECRETS: readonly string[] = [
+  "AWS_BEDROCK_ACCESS_KEY_ID", "AWS_BEDROCK_SECRET_ACCESS_KEY", "AWS_BEDROCK_SESSION_TOKEN",
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+];
+
+/** Every name a provider's key can have in an environment: what other programs do not get, and what is never printed. */
+export const HIDDEN_KEY_NAMES: ReadonlySet<string> = new Set([...PROVIDER_SECRET_ENV_NAMES, ...FORMER_PROVIDER_SECRETS]);
 
 /** Endpoint settings that travel only with a key from the same environment. */
 export const PROVIDER_ENDPOINT_ENV_NAMES: readonly string[] = Object.freeze([
@@ -384,7 +378,7 @@ export function scrubProviderSecrets(
   additionalSecretNames: readonly string[] = [],
 ): Record<string, string | undefined> {
   const scrubbed = { ...environment };
-  for (const name of PROVIDER_SECRET_ENV_NAMES) delete scrubbed[name];
+  for (const name of HIDDEN_KEY_NAMES) delete scrubbed[name];
   for (const name of additionalSecretNames) delete scrubbed[name];
   return scrubbed;
 }
@@ -400,7 +394,7 @@ const TOOL_CREDENTIALS: ReadonlySet<string> = new Set([
  */
 export function withoutAiKeys(environment: NodeJS.ProcessEnv, keep: readonly string[] = []): NodeJS.ProcessEnv {
   const env = { ...environment };
-  for (const name of ["AGENC_XAI_API_KEY", ...PROVIDER_KEY_SLOTS]) {
+  for (const name of ["AGENC_XAI_API_KEY", ...HIDDEN_KEY_NAMES]) {
     if (!TOOL_CREDENTIALS.has(name) && !keep.includes(name)) delete env[name];
   }
   return env;

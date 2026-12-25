@@ -3,6 +3,7 @@ import { catalogContextWindow, catalogDefaultEffort, catalogLabel, catalogVision
 import { clampEffortToModel, effortLevelsFor } from "../src/renderer/src/effort.js";
 import { modelsForPicker } from "../src/renderer/src/modelPickerModels.js";
 import { REVIEWED_MODEL_METADATA } from "../src/shared/reviewedModelMetadata.js";
+import { coreModels } from "./helpers/core-model-list.js";
 
 describe("GPT-6.1 Sol reviewed routes", () => {
   it.each(["openai", "openrouter"])("exposes the verified %s contract and preserves picker order", provider => {
@@ -34,7 +35,7 @@ describe("GPT-6.1 Sol reviewed routes", () => {
 
   it("offers the verified subscription route without inventing Copilot availability", () => {
     expect(modelsForProvider("openai", { chatgptOnly: true }).some(row => row.model === "gpt-6.1-sol")).toBe(true);
-    expect(modelsForProvider("github").some(row => row.model.includes("gpt-6.1-sol"))).toBe(false);
+    expect(modelsForProvider("github").some(row => row.model === "gpt-6.1-sol")).toBe(coreModels("github").includes("gpt-6.1-sol"));
     expect(modelsForProvider("openai").find(row => row.model === "gpt-6.1-sol")?.speedTiers).toEqual(["fast"]);
     expect(modelsForProvider("openrouter").find(row => row.model === "openai/gpt-6.1-sol")?.speedTiers).toBeUndefined();
   });

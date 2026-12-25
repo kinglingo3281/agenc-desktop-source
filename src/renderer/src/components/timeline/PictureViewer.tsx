@@ -6,7 +6,7 @@ import { mediaSrc } from "../MediaImage.js";
 
 export const pictureSrc = (path: string) => path.startsWith("blob:") ? path : mediaSrc(path);
 export const pictureName = (path: string) => {
-  const name = path.split(/[\\/]/).pop();
+  const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   if (!name || path.startsWith("blob:") || /picture-[a-f0-9]{64}\./.test(name)) return "Picture";
   return /^pasted-(?:[a-f0-9-]{36}|\d{13})\./i.test(name) ? "Pasted picture" : name;
 };

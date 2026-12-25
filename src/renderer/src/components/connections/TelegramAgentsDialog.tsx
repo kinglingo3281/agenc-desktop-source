@@ -62,7 +62,7 @@ export function TelegramAgentsDialog({ projectCwd, onClose, onOpenSettings }: {
   const chatgptOnly = fields.provider === "openai" && openaiAuthMode === "chatgpt";
   const authPending = fields.provider === "openai" && !openaiAuthModeKnown;
   const incompatibleModel = chatgptOnly && modelsForProvider("openai").some(model => model.model === fields.model.trim() && model.chatgpt !== true);
-  const invalidSelection = authPending || incompatibleModel || !PROVIDER_CATALOG.some(provider => provider.id === fields.provider && provider.kind !== "preset");
+  const invalidSelection = authPending || incompatibleModel || !PROVIDER_CATALOG.some(provider => provider.id === fields.provider);
   const modelOptions = authPending ? [] : modelsForProvider(fields.provider, { chatgptOnly });
   const selected = agents.find(agent => agent.agentId === selectedId) ?? null;
   const pairing = selected?.pairing ?? null;
@@ -175,7 +175,7 @@ export function TelegramAgentsDialog({ projectCwd, onClose, onOpenSettings }: {
     </div>
     <fieldset className="telegram-card telegram-provider" disabled={disabled}>
       <div className="telegram-card-copy"><h4>Provider</h4><p>Uses the credential connected in AgenC Settings.</p></div>
-      <Select ariaLabel="Agent provider" value={fields.provider} options={[{ value: "", label: "Choose provider" }, ...PROVIDER_CATALOG.filter(provider => provider.kind !== "preset").map(provider => ({ value: provider.id, label: provider.name }))]}
+      <Select ariaLabel="Agent provider" value={fields.provider} options={[{ value: "", label: "Choose provider" }, ...PROVIDER_CATALOG.map(provider => ({ value: provider.id, label: provider.name }))]}
         onChange={provider => { setFields(previous => ({ ...previous, provider, model: "" })); setDirty(true); }} />
     </fieldset>
     <fieldset className="telegram-card telegram-provider" disabled={disabled || !fields.provider}>

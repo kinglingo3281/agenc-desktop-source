@@ -119,6 +119,8 @@ export function quoteDetailRows(quote: EarnFundingQuote): DetailRow[] {
     ["Claim deposits at risk while working", seller.claimDeposits],
     ["USDC needed for claim deposits", seller.usdcDeposits],
     ["USDC with the agent", seller.usdcAvailable],
+    ["USDC moved to the agent for claim deposits", seller.usdcFromMain],
+    ["USDC missing in your main balance", seller.usdcShortfall],
     ["Claim and submission rent, returned", seller.refundableClaimRent],
     ["Registration rent, returned on retirement", seller.registrationRent],
     ["Listing rent, not returned", seller.listingRent],

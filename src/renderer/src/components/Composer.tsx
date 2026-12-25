@@ -11,7 +11,9 @@ import { setChatDraft, useChatDraft } from "../chatDrafts.js";
 import { recalledMessage, type Recall } from "../sentHistory.js";
 import { useTypeToComposer } from "../typeToComposer.js";
 import type { LocalModelDetail } from "../../../shared/types.js";
-import { cachedLiveModels, LIVE_MODEL_FRESH_MS, liveModelKey, storeLiveModels } from "../liveModelCache.js";
+import { cachedLiveModels, LIVE_MODEL_FRESH_MS, liveModelKey, onLiveModelsStale, storeLiveModels } from "../liveModelCache.js";
+import { readLiveModels } from "../liveModels.js";
+import { pickerMenuOption } from "../openRouterRows.js";
 import { planDroppedTransfer, transferCarriesAttachable } from "../composerDrop.js";
 import {
   ZAI_CODING_PLAN_PROVIDER_ID,
@@ -19,6 +21,7 @@ import {
 } from "../../../shared/zaiProvider.js";
 import {
   MAX_NATIVE_IMAGE_SOURCE_BYTES,
+  isFolderPath,
   isNativeImagePath,
   nativeImageCandidates,
   providerAcceptsNativeImageSourceBytes,
@@ -791,7 +794,7 @@ export function Composer({
       }
     }
     try {
-      const result = await window.agenc.probeLocalModels(
+      const result = await readLiveModels(
         providerId,
         probeUrl,
         providerMeta?.envVar,
@@ -831,7 +834,12 @@ export function Composer({
     setLiveDetails({});
     void probeModels();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelBrowser, chips?.providerId]);
+  }, [modelBrowser, chips?.providerId, liveFor === null]);
+  // A setting the listing depends on changed (OpenRouter's zero data
+  // retention): the listing is read again, now if the list is open.
+  useEffect(() => onLiveModelsStale((providerId) => {
+    setLiveFor((current) => (current === providerId ? null : current));
+  }), []);
   useEffect(() => {
     if (!modelBrowser || chips?.providerId !== "openai") return;
     let alive = true;
@@ -1344,13 +1352,12 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inject, onInjectConsumed]);
 
-  const attach = async (kind: "any" | "image"): Promise<void> => {
+  const attach = async (kind: "any" | "image" | "folder"): Promise<void> => {
     if (attachDisabled) { setAttachHint(attachDisabled); return; }
     setAttachHint(null);
     setPendingAttachments((current) => current + 1);
     try {
-      const path = await window.agenc.pickFile(kind);
-      if (path !== null) await addAttachment(path);
+      for (const path of await window.agenc.pickFile(kind)) if (!await addAttachment(path)) break;
     } finally {
       setPendingAttachments((current) => Math.max(0, current - 1));
     }
@@ -1902,7 +1909,7 @@ export function Composer({
                     className="composer-attachment-letter"
                     title={attachmentBasename(path)}
                   >
-                    {attachmentExtLabel(path)}
+                    {isFolderPath(path) ? <FolderIcon /> : attachmentExtLabel(path)}
                   </span>
                 )}
                 {parity && <span className="composer-attachment-name">{pictureName(path)}</span>}
@@ -2086,6 +2093,7 @@ export function Composer({
               }}
               {...(attachDisabled ? { attachDisabled } : {})}
               onAttach={() => void attach("any")}
+              {...(typeof window !== "undefined" && (window.agenc.platform === "linux" || window.agenc.platform === "win32") ? { onAttachFolder: () => void attach("folder") } : {})}
               onInsert={(text) => insert(text)}
               {...(agentMenu ? { agent: {
                 files: modelSeesImages ?? null,
@@ -2180,7 +2188,7 @@ export function Composer({
                   modelLabel={chips.modelLabel}
                   modelValue={chips.modelValue ?? null}
                   providerId={chips.providerId}
-                  modelOptions={parity && modelBrowser ? browserModels.map(model => ({ value: model.id, label: model.label })) : chips.modelOptions}
+                  modelOptions={parity && modelBrowser ? browserModels.map(model => pickerMenuOption(chips.providerId, model)) : chips.modelOptions}
                   {...(parity ? { onMenuChange: setModelBrowser, providers: chips.providerOptions, onProvider: chips.onPickProvider } : {})}
                   onModelSelected={focusMessage}
                   effortValue={chips.effortValue ?? null}

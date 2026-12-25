@@ -19,7 +19,10 @@ import { paidAgentStore, paidLoginCurrent, paidRoomScope, paidSelectionEpoch } f
 import { roomLaunch } from "../../../tests/fixtures/roomLaunch.js";
 import { readJobKeys } from "./jobRoom/jobKeysClient.js";
 import { serveJobKeys } from "./jobKeys.js";
-import { checkClaudeAdmission } from "./verifyRoomProvider.js";
+import { startingModels } from "../../shared/paidModels.js";
+import { LOGIN_LACKS_MODEL } from "../../shared/paidAgent.js";
+import { checkClaudeAdmission, verifyRoomProvider } from "./verifyRoomProvider.js";
+import { checkClaudeLogin } from "./jobRoom/connected/provider.js";
 import { checkLease, CODEX_LOGIN_CHANGED, codexCheckEnd, codexCheckHeld } from "./jobRoom/checkLease.js";
 import { RoomUnavailable } from "./jobRoom/room.js";
 import { MarketHost } from "./marketHost.js";
@@ -27,6 +30,11 @@ import { CODEX_CHECK_SENTENCES, KEY_PROBLEM_SENTENCES, ROOM_CHECK_UNKNOWN, ROOM_
 import { CODEX_CHECK_FAILURES } from "./jobRoom/connected/codex/responses.js";
 import { paidJobKeyProblem } from "./jobRoom/job.js";
 import { presentRoomStates, roomCheckText, roomPassedSince, WALLET_NOT_READY } from "./roomNotReady.js";
+
+vi.mock("./jobRoom/connected/provider.js", async original => {
+  const provider = await original<typeof import("./jobRoom/connected/provider.js")>();
+  return { ...provider, checkClaudeLogin: vi.fn(provider.checkClaudeLogin) };
+});
 
 const LOGIN = "The selected agent needs its job room login.";
 const WAIT = roomLoginWords({ code: "wait", agent: "claude-code", at: Date.UTC(2026, 11, 4, 7, 42) });
@@ -295,7 +303,7 @@ describe("a check whose login lease Desktop refuses or ends", () => {
       readLaunch: async () => roomLaunch("claude-code") });
     const handoff = async () => (await readJobKeys(join(folder, "seller")))?.roomAgent?.token;
     const check = (token = first.access, signal = new AbortController().signal) =>
-      checkClaudeAdmission(folder, generation, token, signal, store.freshLogin);
+      checkClaudeAdmission(folder, generation, token, signal, store.freshLogin, startingModels["claude-code"]);
     const send = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({input_tokens: 4}));
     try {
       expect(await check()).toBe("ok");
@@ -341,6 +349,18 @@ describe("a check whose login lease Desktop refuses or ends", () => {
       credential = { ...first, access: "fake-third-claude-token" };
       expect(await handoff()).toBeNull();
     } finally { await door.close(); }
+  });
+
+  it("says that a login lacks the chosen model, and refuses neither the login nor its next check", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "claude-model-"));
+    const login = { subject: "d3d9b469-ac50-459c-9423-e57d06382725", access: "fake-first-claude-token", expires: Date.now() + 3_600_000 };
+    const store = paidAgentStore(folder, plainSealer, { claude: { id: "claude", current: async () => login, renew: async () => login, verifyIdentity: async () => {} } });
+    await store.saveHost("claude-code", login);
+    vi.mocked(checkClaudeLogin).mockResolvedValueOnce("no-model");
+    const said = await verifyRoomProvider(folder, "claude-code", store.roomLogin()!.version!, login.access, new AbortController().signal, store.freshLogin);
+    expect(said).toBe(LOGIN_LACKS_MODEL);
+    expect(roomCheckWords(said!)).toBe(LOGIN_LACKS_MODEL);
+    expect(store.refusedHost("claude-code")).toBe(false);
   });
 
   it("is cut short, never a failure of the login it was checking", async () => {
@@ -392,9 +412,9 @@ describe("a check whose login lease Desktop refuses or ends", () => {
       await door.close();
     }
     const main = readFileSync(join(__dirname, "verifyRoomProvider.ts"), "utf8");
-    const answered = main.indexOf("else await checkCodexKey(");
+    const answered = main.indexOf('await (id === "codex-plan" ? codexPlan : codexKey)(');
     const holds = main.indexOf("codexCheckHeld(lease);");
-    const kept = main.indexOf("if (planModel) keepPlanModel(folder, generation, planModel, token);");
+    const kept = main.indexOf("keepCheckedChoice(folder, generation, id, choice, token);");
     expect(answered).toBeGreaterThan(0);
     expect(holds).toBeGreaterThan(answered);
     expect(kept).toBeGreaterThan(holds);

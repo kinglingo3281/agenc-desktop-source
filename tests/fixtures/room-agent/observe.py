@@ -53,11 +53,13 @@ for serial in Path("/sys/block").glob("vd*/serial"):
     if serial.read_text().strip() != "jobmodel": continue
     device_stat = (Path("/dev") / serial.parent.name).stat()
     with (Path("/dev") / serial.parent.name).open("rb", buffering=0) as device:
-        raw_disk = base64.b64encode(zlib.compress(device.read())).decode()
-        for offset in (0, 1024*1024 + 4096):
+        content = device.read()
+        raw_disk = base64.b64encode(zlib.compress(content)).decode()
+        slot = len(content) // 2 - 4096
+        for offset in (0, slot + 4096):
             device.seek(offset)
             seq, length = struct.unpack("<II", device.read(8))
-            assert seq > 0 and 0 < length <= 1024*1024
+            assert seq > 0 and 0 < length <= slot
             device.seek(offset + 4096)
             slots.append(device.read(length).decode())
 proof = {"files":data,"capture":base64.b64encode(pcap).decode(),"slots":slots,"disk":raw_disk,

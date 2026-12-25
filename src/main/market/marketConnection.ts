@@ -214,6 +214,11 @@ export async function checkSolanaConnection(
  * a caller is its address together with an install id).
  */
 export const AGENC_CONNECTION_URL = "https://marketplace.agenc.tech/api/rpc";
+/**
+ * Solana's public connection. The wallet service goes on through it by itself while AgenC's does not answer (stand-in.ts in
+ * agenc-protocol), so a computer that only reaches listed sites has to have both on its list.
+ */
+export const SOLANA_PUBLIC_URL = "https://api.mainnet-beta.solana.com";
 /** What the proxy answers, with HTTP 429, once a caller (or everyone) used today's share. */
 export const AGENC_DAILY_LIMIT_CODE = "MARKETPLACE_RPC_DAILY_LIMIT_REACHED";
 /** The proxy's own rule for an install id. */

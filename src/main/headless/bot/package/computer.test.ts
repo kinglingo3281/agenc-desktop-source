@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AGENC_CONNECTION_URL } from "../../../market/marketConnection.js";
+import { AGENC_CONNECTION_URL, SOLANA_PUBLIC_URL } from "../../../market/marketConnection.js";
 import { takeLock } from "../background/lock.js";
 import { serveChannel, type ChannelServer } from "../channel/server.js";
 import { answerAsDisplay } from "../owner/testing/display.mjs";
@@ -235,11 +235,36 @@ it("names the site that does not answer, and says offline only when nothing does
   expect(flat(shown)).toContain("No answer from attest.agenc.ag. Try again in a few minutes. If this computer only allows listed sites, allow it.");
   expect(shown).toContain("  ok  Solana answers");
   expect(shown).toContain("  ok  Clock");
-  silent = [...MARKET_SITES, AGENC_CONNECTION_URL].map(url => new URL(url).hostname);
+  silent = [...MARKET_SITES, AGENC_CONNECTION_URL, SOLANA_PUBLIC_URL].map(url => new URL(url).hostname);
   shown = await lines();
   expect(flat(shown)).toContain("This computer has no internet connection right now. Check it, then run this again.");
   expect(shown).toContain("  NO  Clock could not be compared");
   expect(shown.length).toBeLessThanOrEqual(24);
+});
+
+it("goes on over the connection that steps in, and names the one that a list of allowed sites lacks", async () => {
+  const allow = "If this computer only allows listed sites, allow it.";
+  silent = ["api.mainnet-beta.solana.com"];
+  let shown = await lines();
+  expect(shown).toContain("  ok  Solana answers");
+  expect(flat(shown)).toContain(`api.mainnet-beta.solana.com gave no usable answer. AgenC needs it only while AgenC's own connection is away. ${allow}`);
+  expect(shown.at(-1)).toBe("Everything AgenC needs works.");
+  // None of AgenC's servers answers. The computer is online all the same, and the wallet goes on.
+  silent = [...MARKET_SITES, AGENC_CONNECTION_URL].map(url => new URL(url).hostname);
+  shown = await lines();
+  expect(flat(shown)).not.toContain("no internet connection");
+  expect(shown).toContain("  ok  Solana answers through api.mainnet-beta.solana.com");
+  expect(flat(shown)).toContain(`marketplace.agenc.tech gave no usable answer. Try again in a few minutes. ${allow} AgenC goes on without it until then.`);
+  expect(shown).toContain("  ok  Clock");
+  // Beside the owner's own connection it is AgenC's.
+  wallet(false);
+  writeFileSync(botPaths(computer.places.state).connection, JSON.stringify({ url: "https://solana.example.com/?api-key=invented-key" }), { mode: 0o600 });
+  silent = ["solana.example.com"];
+  shown = await lines();
+  expect(shown).toContain("  ok  Solana answers through marketplace.agenc.tech");
+  expect(flat(shown)).toContain("Your own connection at solana.example.com gave no usable answer. Change it on the AgenC screen under More. AgenC goes on without it until then.");
+  expect(flat(shown)).not.toContain("invented-key");
+  for (const line of shown) expect(line.replace(join(root, "home"), "/home/box").length).toBeLessThanOrEqual(70);
 });
 
 it("takes a busy Solana connection as an answer and an error as none, and never shows an own address", async () => {

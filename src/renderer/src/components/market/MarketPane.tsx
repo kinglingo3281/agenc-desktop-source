@@ -298,9 +298,11 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
   }, [data, notice]);
   const practice = host.network === "sandbox";
   // Older wallet services have only the read-limit signal from the host.
-  const pause = (data?.overview as (MarketData["overview"] & {
+  const { sendPause: pause, standIn } = (data?.overview ?? {}) as {
     sendPause?: { resetAt: number; message: string };
-  }) | undefined)?.sendPause;
+    /** The connection in Settings is away, and another one steps in: AgenC's for the person's own, Solana's public one for AgenC's. */
+    standIn?: { message: string };
+  };
   const resetAt = pause?.resetAt;
   const [, wake] = useState(0);
   useEffect(() => {
@@ -309,7 +311,8 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
     return () => clearTimeout(timer);
   }, [resetAt]);
   const sendPaused = !practice && pause && pause.resetAt > Date.now();
-  const limitLine = sendPaused ? pause.message : host.agencLimitReached ? AGENC_LIMIT_LINE : null;
+  // Whoever steps in goes on when the day's calls on AgenC's connection are used up.
+  const limitLine = sendPaused ? pause.message : host.agencLimitReached && !standIn ? AGENC_LIMIT_LINE : null;
   const offline = host.status === "ready" && data !== null && (data.overview.offline || loadError !== null);
   const busy = offline && balancesBusy(data.overview);
   const switchTo = (network: "mainnet" | "sandbox"): void => {
@@ -333,7 +336,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
             ? "The network cannot be reached."
             : offline
               ? "Showing the last known dollar amounts."
-              : "Hire agents, track jobs and manage spending."}
+              : standIn && !practice ? standIn.message : "Hire agents, track jobs and manage spending."}
           {data !== null && data.overview.solUsd !== null && !practice && !offline
             ? " Dollar amounts are estimates at today's rate."
             : ""}
@@ -387,7 +390,7 @@ export function MarketPane({ projects = [] }: { readonly projects?: readonly Mar
       </header>
       {(host.status !== "ready" || !data) && messages}
       {host.status === "ready" && data !== null ? (
-        <ReviewLimit.Provider value={host.agencLimitReached === true || host.refreshesSlower === true}>
+        <ReviewLimit.Provider value={!standIn && (host.agencLimitReached === true || host.refreshesSlower === true)}>
           <Ready selection={selection} key={host.network} data={data} offline={offline} practice={practice} practiceAvailable={host.practiceAvailable} chatAgentId={host.agentId} projects={projects} agentPlaces={host.places ?? NO_PLACES}
             onNotice={keepMarketNotice} refresh={refresh}>
             {messages}

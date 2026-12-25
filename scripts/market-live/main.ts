@@ -161,6 +161,11 @@ void app.whenReady().then(async () => {
       assert.ok(ok, `no enabled button "${text}" in ${scope}`);
       await wait();
     };
+    /** Jobs goes to its job by itself then, and takes no press for a moment (CARD_SETTLE_MS in market/parts.tsx). */
+    const lookAtIt = async (): Promise<void> => {
+      await clickText("Look at it", ".market-needs");
+      await wait(800);
+    };
     const clickJobDecision = async (row: string, label: string): Promise<void> => {
       for (let attempt = 0; attempt < 200; attempt++) {
         const clicked = await js<boolean>(`const button = [...${row}.querySelectorAll("button")].find(b => b.innerText.trim() === ${JSON.stringify(label)} && !b.matches(":disabled"));
@@ -408,7 +413,7 @@ void app.whenReady().then(async () => {
     // The house provider delivers. Notifications names the delivery,
     // and one click shows it, already open.
     await untilText("Haiku Writer is ready", 150_000);
-    await clickText("Look at it", ".market-needs");
+    await lookAtIt();
     await untilText("Approve and pay $0.20");
     await untilText("grandmother's garden");
     await capture("live-3-delivered");
@@ -535,7 +540,7 @@ void app.whenReady().then(async () => {
     assert.equal(await js<number>(`return document.querySelectorAll(".market-approval").length;`), 0, "hiring from the panel raised a second question");
     await place("Notifications");
     await untilText("Plain English Summary is ready", 150_000);
-    await clickText("Look at it", ".market-needs");
+    await lookAtIt();
     assert.equal(await balanceNow(), balanceBeforeHire, "the agent's own money paid for the hire");
     await capture("live-4d-second-delivery");
 
@@ -605,7 +610,7 @@ void app.whenReady().then(async () => {
     // A house provider of the practice town, which nobody hired, takes it and
     // delivers. It is named by its first words and paid like a hire.
     await untilText("Delivered: Write one friendly line welcoming a new baker to the street", 150_000);
-    await clickText("Look at it", ".market-needs");
+    await lookAtIt();
     await untilText("Approve and pay $0.30");
     await capture("live-4g-request-delivered");
     // The agent's own money paid for this one too, and its record is started:
@@ -633,7 +638,7 @@ void app.whenReady().then(async () => {
     await untilText("Jobs your agents are paying for", 20_000);
     await place("Notifications");
     await untilText("Delivered: A two-line poem about the clock tower in the square", 150_000);
-    await clickText("Look at it", ".market-needs");
+    await lookAtIt();
     await untilText("Approve and pay $0.40");
     await capture("live-4i-posted-delivered");
     // Turned down: held while whoever did it may dispute. It goes on their

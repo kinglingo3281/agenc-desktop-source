@@ -8,14 +8,16 @@ vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStora
 
 import { JOB_ROOM_SCRIPT } from "./marketBoot.js";
 import {
-  forgetRoomChecks, GENERIC_JOB_FAILURE, keepJobFailure, keepRoomCheckResult, MODEL_REQUEST_FAILED, modelRequestFailure, NO_CHECKED_PLAN_MODEL,
+  forgetRoomChecks, GENERIC_JOB_FAILURE, keepJobFailure, keepRoomCheckResult, MODEL_REQUEST_FAILED, modelRequestFailure, NO_CHECKED_MODEL,
   NO_DELIVERY, noDeliveryLine, plainJobFailure, readRoomCheckFailure, ROOM_CHECKS, SELLER_SETUP_JOB_FAILURE, stoppedJobLine, takeJobFailure,
   withFailureReasons,
 } from "./jobFailure.js";
+import { CHOOSE_MODEL_AGAIN } from "../../shared/paidAgent.js";
 import { NO_PLAN_MODEL } from "./jobRoom/connected/codex/responses.js";
 import { RoomNotReadyLines } from "./roomNotReady.js";
 import { providerName } from "./jobKeys.js";
 import { noCreditsReason } from "./jobRoom/job.js";
+import { repositoryUnread } from "./jobRoom/repository.js";
 import { MarketHost } from "./marketHost.js";
 
 const made: string[] = [];
@@ -104,11 +106,31 @@ describe("a failed job's own words", () => {
     expect(plainJobFailure(planted, providerName)).not.toContain("credits");
   });
 
-  it("says plainly why a ChatGPT plan job with no checked model was given back", () => {
-    expect(plainJobFailure(["job-room: no delivery: " + NO_CHECKED_PLAN_MODEL]))
-      .toBe("No ChatGPT plan model was checked for this job, so it was given back. The next check before a claim chooses one.");
+  it("says plainly why a job with no checked model was given back", () => {
+    expect(plainJobFailure(["job-room: no delivery: " + NO_CHECKED_MODEL]))
+      .toBe("No model was checked for this job, so it was given back. The next check before a claim checks the one chosen in Settings > Market.");
     // Only the program's own whole line counts.
-    expect(plainJobFailure(["job-room: " + NO_CHECKED_PLAN_MODEL + " said the brief"])).not.toMatch(/ChatGPT plan/);
+    expect(plainJobFailure(["job-room: " + NO_CHECKED_MODEL + " said the brief"])).not.toMatch(/No model/);
+    // A job that AgenC would do itself, while the effort chosen for it cannot be read.
+    expect(plainJobFailure(["job-room: no delivery: " + CHOOSE_MODEL_AGAIN])).toBe("Choose the model for paid jobs again.");
+  });
+
+  it("says which repository of the buyer's could not be read, whole also where the line of the job program is cut", () => {
+    const said = "The repository octo/hello.js could not be read. It has to be public and at most 48 MB.";
+    expect(plainJobFailure(["job-room: room self-test passed in 6988 ms", noDeliveryLine(repositoryUnread({ owner: "octo", name: "hello.js" }))])).toBe(said);
+    const longest = repositoryUnread({ owner: "o".repeat(39), name: "n".repeat(100) });
+    expect(noDeliveryLine(longest)).not.toContain(longest);
+    expect(plainJobFailure([noDeliveryLine(longest)])).toBe(longest);
+    // The failed job's line, from the wallet's own first words.
+    const task = "FakeTaskA11111111111111111111111111111111111";
+    const failed = { id: "j1", role: "working", task, status: "failed", statusText: "Your agent could not do this job: something that the order names could not be read. It was given back and the deposit came back." };
+    expect(withFailureReasons([failed], new Map([[task, said]]))).toEqual([{ ...failed, statusText: `Your agent could not do this job. ${said} It was given back and the deposit came back.` }]);
+    // Only the program's own line counts, and only the names of a repository are taken from it.
+    for (const odd of ["job-room: file left behind: " + noDeliveryLine(said), noDeliveryLine("The repository <b>octo</b>/hello could not be read.")])
+      expect(plainJobFailure([odd])).not.toContain("could not be read");
+    // Its name says nothing about why a job failed later.
+    const later = "job-room: no delivery: the job ended with no answer";
+    expect(plainJobFailure(["job-room: fetched octo/no-credentials, 401 bytes", later])).toBe(plainJobFailure([later]));
   });
 
   // 0.1.23's first mainnet plan job (ANTMwzF1...) failed its first model call with nothing said about why.
@@ -284,7 +306,7 @@ describe("what the room's check before a claim found wrong", () => {
     const lines: string[] = [];
     const market = host(rooms, lines);
     market.noteWalletLine(NOT_READY);
-    expect(market.earningState().jobFailure).toBe("The ChatGPT plan does not offer a model AgenC can use for paid jobs. Choose another agent in Settings > Market.");
+    expect(market.earningState().jobFailure).toBe("The ChatGPT plan does not offer the model chosen for paid jobs. Choose another model or agent in Settings > Market.");
     expect(lines).toContain("market: agent_1's job room check: " + NO_PLAN_MODEL);
     // A check that found nothing to say (a room that failed its own test) still says what it said.
     failed(rooms);

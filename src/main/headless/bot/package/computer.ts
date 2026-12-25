@@ -5,7 +5,7 @@ import { connect, createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { MARKET_DELIVERY_STORE } from "../../../../shared/deliveryStore.js";
-import { AGENC_CONNECTION_URL } from "../../../market/marketConnection.js";
+import { AGENC_CONNECTION_URL, SOLANA_PUBLIC_URL } from "../../../market/marketConnection.js";
 import { connectBot } from "../channel/client.js";
 import type { BotStatus } from "../contract.js";
 import { letters } from "../owner/text.js";
@@ -67,7 +67,7 @@ export function run(program: string, args: readonly string[], ms = 5_000): Promi
   });
 }
 
-const works = (id: Finding["id"], line: string): Finding => ({ id, works: true, line, help: [] });
+const works = (id: Finding["id"], line: string, ...help: string[]): Finding => ({ id, works: true, line, help });
 const fails = (id: Finding["id"], line: string, ...help: string[]): Finding => ({ id, works: false, line, help });
 
 function node({ nodeVersion }: Computer): Finding {
@@ -270,21 +270,26 @@ const QUESTION = { jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: 
 /** The owner can enter a Solana connection of their own. Its address can hold a key, so only its host is ever shown. */
 const connectionOf = ({ places }: Computer) => readWhole<{ url: string }>(botPaths(places.state).connection)?.url ?? null;
 
-/** `other`: how somebody gets away from a connection of their own. Null: it is AgenC's. */
-function solanaFinding({ host, status, body }: Answer, other: string | null): Finding {
-  // Many people share one address there, so "too many requests" is an answer like any other.
-  if (status === 429 || (status === 200 && body.includes('"blockhash"'))) return works("solana", `Solana answers${status === 429 ? ", but it is busy right now" : ""}`);
-  return fails("solana", "Solana does not answer", other !== null
-    ? `Your own connection at ${host} gave no usable answer. ${other}`
-    : `${host} gave no usable answer. Try again in a few minutes. If this computer only allows listed sites, allow it.`);
+/** Many people share one address there, so "too many requests" is an answer like any other. */
+const answers = ({ status, body }: Answer) => status === 429 || (status === 200 && body.includes('"blockhash"'));
+
+/** `other`: how somebody gets away from a connection of their own. Null: it is AgenC's. `beside`: the one that steps in while that one is away. */
+function solanaFinding(used: Answer, beside: Answer, other: string | null): Finding {
+  const listed = "If this computer only allows listed sites, allow it.";
+  const silent = other !== null ? `Your own connection at ${used.host} gave no usable answer. ${other}` : `${used.host} gave no usable answer. Try again in a few minutes. ${listed}`;
+  if (answers(used)) return works("solana", `Solana answers${used.status === 429 ? ", but it is busy right now" : ""}`,
+    ...(answers(beside) ? [] : [`${beside.host} gave no usable answer. AgenC needs it only while ${other !== null ? "your own" : "AgenC's own"} connection is away. ${listed}`]));
+  if (answers(beside)) return works("solana", `Solana answers through ${beside.host}`, `${silent} AgenC goes on without it until then.`);
+  return fails("solana", "Solana does not answer", silent);
 }
 
 async function network(computer: Computer): Promise<Finding[]> {
   const own = connectionOf(computer), { state, command } = computer.places;
   // It came along from a wallet with a passphrase. The chat has no page for it.
   const other = own === null ? null : decidedInChat(botPaths(state)) ? `To use the one of AgenC, delete ${botPaths(state).connection} and run: ${command} stop` : "Change it on the AgenC screen under More.";
-  const [solana, ...sites] = await Promise.all([ask(computer, own ?? AGENC_CONNECTION_URL, QUESTION), ...MARKET_SITES.map(url => ask(computer, url))]);
-  if ([solana, ...sites].every(({ status }) => status === null)) {
+  const [solana, beside, ...sites] = await Promise.all([ask(computer, own ?? AGENC_CONNECTION_URL, QUESTION),
+    ask(computer, own ? AGENC_CONNECTION_URL : SOLANA_PUBLIC_URL, QUESTION), ...MARKET_SITES.map(url => ask(computer, url))]);
+  if ([solana, beside, ...sites].every(({ status }) => status === null)) {
     return [fails("market", "AgenC Market does not answer", "This computer has no internet connection right now. Check it, then run this again."),
       fails("solana", "Solana does not answer"), clock(undefined)];
   }
@@ -293,7 +298,7 @@ async function network(computer: Computer): Promise<Finding[]> {
   return [
     silent.length === 0 ? works("market", "AgenC Market answers") : fails("market", "AgenC Market does not answer",
       `No answer from ${silent.join(" and ")}. Try again in a few minutes. If this computer only allows listed sites, allow ${silent.length > 1 ? "them" : "it"}.`),
-    solanaFinding(solana, other), clock(solana.skew ?? undefined),
+    solanaFinding(solana, beside, other), clock(solana.skew ?? beside.skew ?? undefined),
   ];
 }
 

@@ -10,7 +10,7 @@ const repo = resolve(import.meta.dirname, "..");
 const electron = createRequire(import.meta.url)("electron") as string;
 
 describe.skipIf(process.platform === "linux")("Providers settings audit regressions", () => {
-  it("isolates presets, binds detection to the edited URL, and recovers from failed operations", async () => {
+  it("offers the old Venice preset's key once, binds detection to the edited URL, and recovers from failed operations", async () => {
     const directory = await mkdtemp(join(tmpdir(), "agenc-provider-audit-"));
     try {
       await build({ stdin: { contents: String.raw`
@@ -26,8 +26,8 @@ describe.skipIf(process.platform === "linux")("Providers settings audit regressi
           providerAuthState: async provider => ({ provider, preference: unavailableOauth ? "oauth" : "auto", effectiveMode: null,
             available: { oauth: false, apiKey: unavailableOauth }, appliesTo: "new-sessions" }) };
         const root = createRoot(document.getElementById("root"));
-        const calls = { cloud: [], local: [], saves: [], deletes: [], warnings: [], models: [], keys: [] };
-        let api, key = 0, heldSave, heldDelete, heldProbe, failCloud = false;
+        const calls = { cloud: [], local: [], saves: [], deletes: [], warnings: [], models: [], keys: [], adopt: [] };
+        let api, key = 0, heldSave, heldDelete, heldProbe, heldAdopt, failCloud = false;
         const noop = () => {};
         const render = () => flushSync(() => root.render(<ProvidersPane key={key} api={api} />));
         const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -43,12 +43,13 @@ describe.skipIf(process.platform === "linux")("Providers settings audit regressi
           node.dispatchEvent(new Event("input", { bubbles: true })); await settle();
         };
         function reset(variant) {
-          key += 1; heldSave = null; heldDelete = null; heldProbe = null;
+          key += 1; heldSave = null; heldDelete = null; heldProbe = null; heldAdopt = null;
           for (const list of Object.values(calls)) list.length = 0;
           failCloud = variant === "cloud";
           unavailableOauth = variant === "unavailable-oauth";
           api = {
-            entries: [{ provider: "openai-compatible", usable: true, keyEnvVar: "OPENAI_COMPATIBLE_API_KEY" },
+            entries: [...(variant === "venice" ? [{ provider: "venice", usable: false, keyEnvVar: "VENICE_API_KEY" }] : []),
+              { provider: "openai-compatible", usable: true, keyEnvVar: "OPENAI_COMPATIBLE_API_KEY" },
               { provider: "cerebras", usable: false, keyEnvVar: "CEREBRAS_API_KEY" },
               { provider: "grok", usable: unavailableOauth, keyEnvVar: "XAI_API_KEY" }],
             error: null, storedKeys: unavailableOauth ? ["XAI_API_KEY"] : variant === "cloud" ? ["CEREBRAS_API_KEY"] : ["OPENAI_COMPATIBLE_API_KEY"],
@@ -71,35 +72,41 @@ describe.skipIf(process.platform === "linux")("Providers settings audit regressi
             },
             onSaveLocalUrl: (provider, url) => { calls.saves.push({ provider, url }); return new Promise((resolve, reject) => { heldSave = { resolve, reject }; }); },
             localBaseUrls: { ollama: "http://127.0.0.1:19001", lmstudio: "http://127.0.0.1:19010/v1" },
-            compatBaseUrl: "https://custom.example.test/v1", compatEntry: { provider: "openai-compatible", usable: true },
+            // The old Venice preset left the Custom endpoint on Venice, with its key in the Custom endpoint's slot.
+            compatBaseUrl: variant === "venice" ? "https://api.venice.ai/api/v1" : "https://custom.example.test/v1",
+            onAdoptVeniceKey: () => { calls.adopt.push(true); return new Promise((resolve, reject) => { heldAdopt = { resolve, reject }; }); },
             defaultProvider: "openai-compatible", defaultModel: "custom-model",
             onUseProvider: (provider, model) => calls.models.push({ provider, model }),
-            spendWarnings: { "openai-compatible": 15 }, onSpendWarningChange: (provider, amount) => calls.warnings.push({ provider, amount }),
+            spendWarnings: variant === "venice" ? { venice: 15 } : { "openai-compatible": 15 },
+            onSpendWarningChange: (provider, amount) => calls.warnings.push({ provider, amount }),
           }; render();
         }
         window.__PROVIDER_AUDIT_RESULT = (async () => {
-          reset("preset"); await settle();
+          reset("venice"); await settle();
           const mounted = { cloud: [...calls.cloud], local: [...calls.local] };
           await open("venice");
-          const inactive = { picker: !!card("venice").querySelector(".prov-model-btn"), spend: !!card("venice").querySelector(".provider-spend-panel"), cloud: [...calls.cloud] };
-          button("venice", "Use this endpoint").click(); await settle();
-          const saving = button("venice", "Saving…"); saving.click();
-          const presetPending = { disabled: saving.disabled, saves: [...calls.saves] };
-          heldSave.reject(Error("Fixture save rejection")); await settle();
-          const presetError = card("venice").querySelector('[role="alert"]').textContent;
-          button("venice", "Use this endpoint").click(); await settle();
-          api = { ...api, compatBaseUrl: "https://api.venice.ai/api/v1" }; render();
-          heldSave.resolve(); await settle();
-          const active = { default: !!card("venice").querySelector(".prov-default-chip"),
-            picker: !!card("venice").querySelector(".prov-model-btn"),
-            warning: card("venice").querySelector('.provider-warning-field input').value };
+          const offer = { line: !!card("venice").querySelector(".prov-key-offer"), picker: !!card("venice").querySelector(".prov-model-btn"),
+            spend: !!card("venice").querySelector(".provider-spend-panel"), keyTitle: card("venice").querySelector(".prov-key-line .prov-line-title").title };
+          button("venice", "Use that key").click(); await settle();
+          const copying = button("venice", "Copying…"); copying.click();
+          const adoptPending = { disabled: copying.disabled, calls: calls.adopt.length, addKeyDisabled: button("venice", "Add key").disabled };
+          heldAdopt.resolve({ ok: false, error: "The Custom endpoint does not point to Venice, so its key is not copied." }); await settle();
+          const refused = card("venice").querySelector('[role="alert"]').textContent;
+          button("venice", "Use that key").click(); await settle();
+          heldAdopt.reject(Error("Fixture IPC rejection")); await settle();
+          const failed = card("venice").querySelector('[role="alert"]').textContent;
+          button("venice", "Use that key").click(); await settle();
+          // Settings saves the copy and reads the keys again; Venice then lists its models with its own key.
+          api = { ...api, storedKeys: ["OPENAI_COMPATIBLE_API_KEY", "VENICE_API_KEY"], credentialGeneration: 1 }; render();
+          heldAdopt.resolve({ ok: true }); await settle(); await wait(60); await settle();
+          const adopted = { line: !!card("venice").querySelector(".prov-key-offer"), error: !!card("venice").querySelector('[role="alert"]'),
+            picker: !!card("venice").querySelector(".prov-model-btn"), saved: card("venice").querySelector(".prov-key-line").textContent.includes("Saved") };
           button("venice", "Off").click(); await settle();
           card("venice").querySelector(".prov-model-btn").click(); await settle();
-          const presetRefreshAbsent = !document.querySelector(".mp-refresh");
-          await input(document.querySelector(".mp-search"), "venice-fixture-model");
-          document.querySelector(".mp-row.custom").click(); await wait(160);
-          const preset = { mounted, inactive, pending: presetPending, error: presetError, active,
-            refreshAbsent: presetRefreshAbsent, warnings: [...calls.warnings], models: [...calls.models], cloud: [...calls.cloud] };
+          const refreshPresent = !!document.querySelector(".mp-refresh");
+          [...document.querySelectorAll("button")].find(node => node.querySelector(".mp-row-name")?.textContent === "fixture-model").click(); await wait(160);
+          const venice = { mounted, offer, pending: adoptPending, refused, failed, adopted, refreshPresent, adoptCalls: calls.adopt.length,
+            warnings: [...calls.warnings], models: [...calls.models], cloud: [...calls.cloud] };
 
           reset("local"); await settle(); await open("ollama");
           const localInput = card("ollama").querySelector('.prov-url');
@@ -145,7 +152,7 @@ describe.skipIf(process.platform === "linux")("Providers settings audit regressi
           const cloud = { error: cloudError, errorCleared: !card("cerebras").querySelector('[role="alert"]'), calls: [...calls.cloud] };
           reset("unavailable-oauth"); await settle(); await open("grok");
           const unverifiedAuth = { cloudCalls: [...calls.cloud], picker: !!card("grok").querySelector('.prov-model-btn') };
-          return { preset, local, removal, cloud, unverifiedAuth, unhandled };
+          return { venice, local, removal, cloud, unverifiedAuth, unhandled };
         })();
       `, resolveDir: repo, sourcefile: "provider-audit.jsx", loader: "jsx" },
         bundle: true, platform: "browser", format: "iife", outfile: join(directory, "renderer.js"),
@@ -177,21 +184,23 @@ describe.skipIf(process.platform === "linux")("Providers settings audit regressi
       const resultLine = output.split("\n").find(line => line.startsWith("PROVIDER_AUDIT:"));
       if (!resultLine) throw Error("Missing audit result: " + output);
       const result = JSON.parse(resultLine.slice("PROVIDER_AUDIT:".length));
-      expect(result.preset.mounted.cloud).toEqual([]);
-      expect(result.preset.mounted.local).toEqual([
-        { provider: "openai-compatible", url: "https://custom.example.test/v1" },
+      // Venice's card reads no key and sends nothing before it has its own key.
+      expect(result.venice.mounted.cloud).toEqual([]);
+      expect(result.venice.mounted.local).toEqual([
+        { provider: "openai-compatible", url: "https://api.venice.ai/api/v1" },
         { provider: "ollama", url: "http://127.0.0.1:19001" },
         { provider: "lmstudio", url: "http://127.0.0.1:19010/v1" },
       ]);
-      expect(result.preset.inactive).toEqual({ picker: false, spend: false, cloud: [] });
-      expect(result.preset.pending.disabled).toBe(true);
-      expect(result.preset.pending.saves).toHaveLength(1);
-      expect(result.preset.error).toBe("Could not save the server. Try again.");
-      expect(result.preset.active).toEqual({ default: true, picker: true, warning: "15" });
-      expect(result.preset.refreshAbsent).toBe(false);
-      expect(result.preset.cloud).toEqual([{ provider: "venice", url: "https://api.venice.ai/api/v1", envVar: "OPENAI_COMPATIBLE_API_KEY" }]);
-      expect(result.preset.warnings).toEqual([{ provider: "openai-compatible", amount: null }]);
-      expect(result.preset.models).toEqual([{ provider: "openai-compatible", model: "venice-fixture-model" }]);
+      expect(result.venice.offer).toEqual({ line: true, picker: false, spend: true, keyTitle: "VENICE_API_KEY" });
+      expect(result.venice.pending).toEqual({ disabled: true, calls: 1, addKeyDisabled: true });
+      expect(result.venice.refused).toBe("The Custom endpoint does not point to Venice, so its key is not copied.");
+      expect(result.venice.failed).toBe("Could not copy the key. Try again.");
+      expect(result.venice.adopted).toEqual({ line: false, error: false, picker: true, saved: true });
+      expect(result.venice.adoptCalls).toBe(3);
+      expect(result.venice.refreshPresent).toBe(true);
+      expect(result.venice.cloud).toEqual([{ provider: "venice", url: "https://api.venice.ai/api/v1", envVar: "VENICE_API_KEY" }]);
+      expect(result.venice.warnings).toEqual([{ provider: "venice", amount: null }]);
+      expect(result.venice.models).toEqual([{ provider: "venice", model: "fixture-model" }]);
       expect(result.local.initialUrl).toBe("http://127.0.0.1:19001");
       expect(result.local.invalidated).toBe(true);
       expect(result.local.staleIgnored).toBe(true);

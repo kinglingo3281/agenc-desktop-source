@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
+import { coreModels } from "./helpers/core-model-list.js";
 
 import { PROVIDER_SECRET_ENV_NAMES } from "../src/main/providerEnvOverrides.js";
 import { resolveProviderModelDiscoveryTarget } from "../src/main/provider-model-discovery-policy.js";
@@ -138,24 +139,13 @@ describe("Z.AI GLM providers", () => {
         ZAI_CODING_PLAN_API_KEY_ENV,
       ),
     ).toThrow("endpoint is not allowed");
-    expect(modelsForProvider(ZAI_PROVIDER_ID).map((entry) => entry.model)).toEqual(
-      ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.2", "glm-5.1", "glm-5-turbo", "glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air"],
-    );
-    expect(ZAI_CHAT_MODELS.map((entry) => entry.model)).toEqual([
-      "glm-5.3",
-      "glm-5.3-flash",
-      "glm-5.3-flashx", "glm-5.2", "glm-5.1", "glm-5-turbo", "glm-5", "glm-4.7", "glm-4.6", "glm-4.5", "glm-4.5-air",
-    ]);
+    // Each product has Core's list for it, and neither has the other's.
+    expect(modelsForProvider(ZAI_PROVIDER_ID).map((entry) => entry.model).sort()).toEqual(coreModels(ZAI_PROVIDER_ID));
+    expect(ZAI_CHAT_MODELS.map((entry) => entry.model).sort()).toEqual(coreModels(ZAI_PROVIDER_ID));
     expect(ZAI_DEFAULT_MODEL).toBe("glm-5.3");
-    expect(
-      modelsForProvider(ZAI_CODING_PLAN_PROVIDER_ID).map(
-        (entry) => entry.model,
-      ),
-    ).toEqual(["glm-5.3", "glm-5.3-flash"]);
-    expect(ZAI_CODING_PLAN_CHAT_MODELS.map((entry) => entry.model)).toEqual([
-      "glm-5.3",
-      "glm-5.3-flash",
-    ]);
+    expect(modelsForProvider(ZAI_CODING_PLAN_PROVIDER_ID).map((entry) => entry.model).sort()).toEqual(coreModels(ZAI_CODING_PLAN_PROVIDER_ID));
+    expect(ZAI_CODING_PLAN_CHAT_MODELS.map((entry) => entry.model).sort()).toEqual(coreModels(ZAI_CODING_PLAN_PROVIDER_ID));
+    expect(coreModels(ZAI_CODING_PLAN_PROVIDER_ID)).not.toContain("glm-5.3-flashx");
   });
 
   it("filters live listings to GLM chat models in stable product order", () => {

@@ -14,6 +14,9 @@ import { clampEffortToModel, resolvedEffort } from "../src/renderer/src/effort.j
 it("leads the Anthropic catalog with Claude Opus 5.5 in Core's order", () => {
   expect(modelsForProvider("anthropic").map((row) => row.model)).toEqual([
     "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-fable-5-2",
     "claude-sonnet-5-5",
     "claude-fable-5-1",
     "claude-haiku-5-5",

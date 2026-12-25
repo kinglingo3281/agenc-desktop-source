@@ -2,6 +2,7 @@ import { createMockGitPanel } from "./devMockGitPanel.js";
 import { createMockCheckpoints, noteMockTurn } from "./devMockCheckpoints.js";
 import { agentLabel, isRetiredAgent, DSH_MARKET_CHAT, type ConnectAgentId } from "../../shared/outsideAgents.js";
 import { OLLAMA_CLOUD_MODELS } from "../../shared/ollamaCloudModels.js";
+import { REVIEWED_MODEL_METADATA } from "../../shared/reviewedModelMetadata.js";
 import { runTabTitle } from "../../shared/runCommand.js";
 /**
  * Browser-only stand-in for the preload bridge. Loaded by index.tsx solely
@@ -31,6 +32,14 @@ import { createRoutinePreviewApi } from "./routinesMock.js";
 import { connectionsPreviewApi } from "./connectionsPreview.js";
 import { createSshApi } from "../../shared/ssh.js";
 import { unavailableWhisperApi } from "../../shared/whisper.js";
+import {
+  ABLITERATION_API_KEY_ENV,
+  ABLITERATION_PROVIDER_ID,
+} from "../../shared/abliterationProvider.js";
+import {
+  VENICE_API_KEY_ENV,
+  VENICE_PROVIDER_ID,
+} from "../../shared/veniceProvider.js";
 import {
   CEREBRAS_API_KEY_ENV,
   CEREBRAS_CHAT_MODELS,
@@ -976,7 +985,7 @@ export function installDevMock(): void {
     savePicture: async () => true,
     copyPictureAt: async () => {},
     clipboardWrite: () => Promise.resolve(),
-    fileInfo: () => Promise.resolve({ exists: true, size: 1024 }),
+    fileInfo: (path: string) => Promise.resolve({ exists: true, size: path.endsWith("/") ? 0 : 1024 }),
     directoryExists: () => Promise.resolve(true),
     openaiAuthMode: () => Promise.resolve(null),
     pathForFile: () => "/mock/dropped.png",
@@ -1165,6 +1174,24 @@ export function installDevMock(): void {
           keyEnvVar: ZAI_CODING_PLAN_API_KEY_ENV,
           detail: `add ${ZAI_CODING_PLAN_API_KEY_ENV} to use Z.AI Coding Plan`,
         },
+        {
+          provider: VENICE_PROVIDER_ID,
+          model: Object.keys(REVIEWED_MODEL_METADATA.venice)[0]!,
+          status: "unusable",
+          usable: false,
+          keyStatus: "missing",
+          keyEnvVar: VENICE_API_KEY_ENV,
+          detail: `add ${VENICE_API_KEY_ENV} to use Venice AI`,
+        },
+        {
+          provider: ABLITERATION_PROVIDER_ID,
+          model: Object.keys(REVIEWED_MODEL_METADATA.abliteration)[0]!,
+          status: "unusable",
+          usable: false,
+          keyStatus: "missing",
+          keyEnvVar: ABLITERATION_API_KEY_ENV,
+          detail: `add ${ABLITERATION_API_KEY_ENV} to use abliteration.ai`,
+        },
       ]),
     gitConfig: () =>
       Promise.resolve({ name: "Acid Burn", email: "hey@agency.com" }),
@@ -1178,6 +1205,9 @@ export function installDevMock(): void {
         models:
           provider === "ollama-cloud"
             ? OLLAMA_CLOUD_MODELS.map(entry => entry.model)
+            // OpenRouter's listing replaces its bundled rows: list them.
+            : provider === "openrouter"
+            ? Object.keys(REVIEWED_MODEL_METADATA.openrouter)
             : provider === CEREBRAS_PROVIDER_ID
             ? CEREBRAS_CHAT_MODELS.map((entry) => entry.model)
             : provider === KIMI_PROVIDER_ID
@@ -1192,7 +1222,11 @@ export function installDevMock(): void {
                       ? ZAI_CHAT_MODELS.map((entry) => entry.model)
                       : provider === ZAI_CODING_PLAN_PROVIDER_ID
                         ? ZAI_CODING_PLAN_CHAT_MODELS.map((entry) => entry.model)
-                        : ["llama3.2:3b", "qwen3:8b"],
+                        : provider === VENICE_PROVIDER_ID
+                          ? Object.keys(REVIEWED_MODEL_METADATA.venice)
+                          : provider === ABLITERATION_PROVIDER_ID
+                            ? Object.keys(REVIEWED_MODEL_METADATA.abliteration)
+                            : ["llama3.2:3b", "qwen3:8b"],
       }),
     gitPrs: () =>
       Promise.resolve({
@@ -1208,10 +1242,10 @@ export function installDevMock(): void {
     revealFolder: () => Promise.resolve(),
     resolveMessagePaths: () => Promise.resolve({}),
     messageFileAction: () => Promise.resolve(false),
-    pickFile: (kind: "any" | "image") =>
-      Promise.resolve(
-        kind === "image" ? "/home/demo/shots/mock.png" : "/home/demo/notes.md",
-      ),
+    pickFile: (kind: "any" | "image" | "folder") =>
+      Promise.resolve([
+        kind === "image" ? "/home/demo/shots/mock.png" : kind === "folder" ? "/home/demo/notes/" : "/home/demo/notes.md",
+      ]),
     saveRecording: () =>
       Promise.resolve({
         path: "/home/demo/recordings/voice-1.webm",
@@ -1630,6 +1664,8 @@ export function installDevMock(): void {
     openEarlierKey: () => Promise.resolve({ ok: false, message: "Your keychain has no entry named Chromium Safe Storage. Nothing was changed." }),
     setProviderKey: () => Promise.resolve(),
     deleteProviderKey: () => Promise.resolve(),
+    adoptVeniceCustomEndpointKey: () =>
+      Promise.resolve({ ok: false as const, error: "Keys cannot be copied in this preview." }),
     setZoomFactor: (factor: number) => {
       // Match Electron's page zoom so browser QA exercises the same fixed
       // physical chrome geometry as the native app.

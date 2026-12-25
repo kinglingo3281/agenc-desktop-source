@@ -17,7 +17,8 @@ import {
   removeAgentRoom,
   type AgentRoomPin,
 } from "./agentRoomImages.js";
-import { inspectRoomAssets } from "./jobRoom/room.js";
+import { earlierAgentPins } from "./jobRoom/connected/images.js";
+import { inspectRoomAssets, type PinnedManifest } from "./jobRoom/room.js";
 import { RoomFilesError, type RoomFetch } from "./jobRoomFiles.js";
 
 interface Place {
@@ -34,9 +35,9 @@ interface Dependencies {
   log?: (line: string) => void;
 }
 
-function present(dir: string, pin: AgentRoomPin) {
+function present(dir: string, pin: AgentRoomPin, target: PinnedManifest | undefined = pin.target) {
   try {
-    inspectRoomAssets(join(dir, pin.group), pin.arch, pin.target);
+    inspectRoomAssets(join(dir, pin.group), pin.arch, target);
     return true;
   } catch {
     return false;
@@ -54,11 +55,14 @@ export class AgentRoomDownloads {
     return this.deps.pins.map((pin) => {
       const active = this.#active?.group === pin.group ? this.#active : null;
       const current = present(place.assetsDir, pin);
+      // Claude Code's jobs go on in the image before this one (acp/images.ts). The new one takes longer jobs.
+      const earlier = !current && pin.group === "claude-code" && present(place.assetsDir, pin, earlierAgentPins[pin.arch]);
       return {
         id: pin.id,
         group: pin.group,
         name: pin.name,
-        installed: place.baseBytes === 0 && current,
+        installed: place.baseBytes === 0 && (current || earlier),
+        ...(place.baseBytes === 0 && earlier && { newer: true as const }),
         hasFiles: current || hasAgentRoomFiles(place.assetsDir, pin),
         ...(place.baseHave > 0 && { partialBase: true }),
         bytes: place.baseBytes - place.baseHave + (place.baseBytes && current ? 0 : pin.delta.bytes),

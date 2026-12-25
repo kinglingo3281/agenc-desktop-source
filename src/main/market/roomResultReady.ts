@@ -32,6 +32,8 @@ export interface RoomResultWatchDeps {
   readonly now?: () => number;
   /** How often to look again while a held job's room is still working. */
   readonly everyMs?: number;
+  /** How long a paid job may take with the model chosen now. The reads of a long one are spread over it. */
+  readonly jobMs?: () => number;
   /** Submit cards the agents' own calls made, as they were made (tests pass their own). */
   readonly madeCards?: Map<string, RaisedCard>;
 }
@@ -77,7 +79,8 @@ export const ROOM_RESULT_EVERY_MS = 20_000;
  * room's run of up to 15 minutes tried three times. A job whose result never becomes ready here
  * (Earns off, no room, a self-test that keeps failing) costs at most that, never a day's worth
  * (money reviews 3 to 5: windows that restarted on the agent's state read without end). Only the
- * person switching Earns back on gives a held job a new budget.
+ * person switching Earns back on gives a held job a new budget. A job that may take two hours (max effort) gets the
+ * second half of its reads two minutes apart: about three hours in all.
  */
 export const ROOM_RESULT_GAP_MS = 20_000;
 export const ROOM_RESULT_READS = 150;
@@ -215,7 +218,10 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       if (outcome !== undefined || entry.expiresAt <= clock) raised.delete(id);
     }
     /** When the soonest held job may be read again, for the watch's own timer. */
-    let nextRead = Infinity;
+    let nextRead = Infinity, longGap: number | undefined;
+    /** How long after its last read within the budget a job may be read again. */
+    const readGap = (used: number): number => used < ROOM_RESULT_READS / 2 ? ROOM_RESULT_GAP_MS
+      : longGap ??= Math.max(ROOM_RESULT_GAP_MS, (deps.jobMs?.() ?? 0) / 60);
     for (const agent of overview.agents ?? []) {
       if (agent.earn?.heldChosenJob !== true) { reads.delete(agent.id); continue; }
       const pendingSubmit = pending.find(quote => quote.agentId === agent.id && quote.action === "submit");
@@ -238,7 +244,7 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       const slow = ended || read.used >= ROOM_RESULT_READS;
       if (read.task !== null && failedSubmits.has(declinedKey(agent.id, read.task, read.claimId, null))) read.failedSubmit = "failed";
       const verify = (read.changed && read.failedSubmit === "failed") || read.failedSubmit === "ready";
-      const gap = slow && !verify ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS;
+      const gap = verify ? ROOM_RESULT_GAP_MS : slow ? ROOM_RESULT_SLOW_MS : readGap(read.used);
       if (clock - read.last < gap) { nextRead = Math.min(nextRead, read.last + gap); continue; }
       read.last = clock;
       read.changed = false;
@@ -246,7 +252,7 @@ export function createRoomResultWatch(deps: RoomResultWatchDeps) {
       // for one positive readiness signal, never another stream of job events.
       if (verify) read.failedSubmit = read.failedSubmit === "failed" ? "unconfirmed" : undefined;
       if (!slow) read.used += 1;
-      let again = clock + (slow || read.used >= ROOM_RESULT_READS ? ROOM_RESULT_SLOW_MS : ROOM_RESULT_GAP_MS);
+      let again = clock + (slow || read.used >= ROOM_RESULT_READS ? ROOM_RESULT_SLOW_MS : readGap(read.used));
       const page = await result<{ readonly held: WorkerJobView | null }>("work.list", { agentId: agent.id, resultWatch: true });
       // A read that failed, or no held view while the overview says a job is held: read again in its turn.
       if (page === null || page.held === null) { nextRead = Math.min(nextRead, again); continue; }

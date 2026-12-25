@@ -240,7 +240,7 @@ export interface AgentView {
 }
 
 /** Capabilities advertised by this service on every overview. */
-export const WALLET_CAPABILITIES = Object.freeze(["earn-finishing", "job-terms", "job-spend-quotes", "contests", DISCOVERY_CAPABILITY, "chosen-work", "delivery-review-v4", "worker-waiver-v1", "room-acp-admission-v2", "room-ready", "own-delivery", "own-delivery-v2", "file-review", "delivery-display", "scoped-work", "local-overview"] as const);
+export const WALLET_CAPABILITIES = Object.freeze(["earn-finishing", "job-terms", "job-spend-quotes", "contests", DISCOVERY_CAPABILITY, "chosen-work", "delivery-review-v4", "worker-waiver-v1", "room-model-admission-v1", "room-ready", "own-delivery", "own-delivery-v2", "file-review", "delivery-display", "scoped-work", "local-overview"] as const);
 
 export interface WalletOverview {
   /**
@@ -293,6 +293,8 @@ export interface WalletOverview {
   rpcBusy?: boolean;
   /** The included connection has fewer units left than a send costs. */
   sendPause?: { resetAt: number; message: string };
+  /** The connection in use is away and another one steps in: AgenC's for the person's own, Solana's public one for AgenC's. The sentence says which and why. */
+  standIn?: { message: string };
   /**
    * Whose jobs an agent of this wallet may take. "off": this host cannot run
    * jobs. "own-jobs": only jobs this wallet's own agents ask for, because the
@@ -656,6 +658,11 @@ export interface JobView {
   canRefund: boolean;
   /** Full unclaimed refund and maximum costs in their original currencies. */
   refundQuote?: string;
+  /**
+   * Nobody took the job as far as the wallet knows, but the chain or the costs of a cancel could not be read just now, so
+   * it cannot be cancelled this moment. The wallet looks again by itself. Never together with `refundQuote`.
+   */
+  refundUnread?: true;
   /**
    * The figures of `refundQuote`: what comes back and to whom, what was put down for the job in the quote and comes back
    * as far as it was used, and what does not come back, at most: the network fees, and once the marketplace record.

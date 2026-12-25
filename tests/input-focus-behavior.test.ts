@@ -98,6 +98,7 @@ it("keeps text field focus neutral across themes and gives workspace search one 
         import './src/renderer/src/components/provider-spend.css';
         import './src/renderer/src/components/context-polish.css';
         import './src/renderer/styles.css';
+        window.agenc={platform:'darwin'};
         const root=createRoot(document.getElementById('root'));
         const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
         const context=canvas.getContext('2d',{willReadFrequently:true});

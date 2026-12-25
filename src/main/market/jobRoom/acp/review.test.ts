@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { paidAgentStore, markPaidAgentRefused, PAID_AGENT_FILE } from "../../paidAgent.js";
 import { roomAcpSession } from "./session.js";
 import { acpProxy } from "./proxy.js";
+import { firstCall, startingModels } from "../../../../shared/paidModels.js";
 import { acpFirstCallPrices, acpProfiles, fitsClaimTokenLimit, chatPath, geminiPath, gatewayHost } from "./profiles.js";
 
 const key = "~J~R~S~B~L~K~V~Z~Q~X~G~H~F~";
@@ -14,7 +15,7 @@ const chat = {
   host: gatewayHost,
   authorization: "Bearer room-placeholder",
   path: chatPath,
-  body: { model: acpProfiles.grok.model, messages: [{ role: "user", content: "Hi" }] },
+  body: { model: acpProfiles.grok.guest, messages: [{ role: "user", content: "Hi" }] },
 };
 const google = {
   method: "POST",
@@ -23,8 +24,9 @@ const google = {
   path: geminiPath + ":generateContent",
   body: { contents: [{ role: "user", parts: [{ text: "Hey" }] }] },
 };
-const reply = (content: string) =>
+const reply = (content: string, model = "grok-4.7") =>
   Response.json({
+    model,
     choices: [{ finish_reason: "stop", message: { role: "assistant", content } }],
     usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5, cost_in_usd_ticks: 150000 },
   });
@@ -35,12 +37,12 @@ it.each([
   ["opencode-go", "You are a title generator."],
   ["hermes", "You name chat sessions."],
 ] as const)("keeps the %s display request out of the delivery budget", async (id, instruction) => {
-  const send = vi.fn(async () => reply("Delivery"));
+  const send = vi.fn(async () => reply("Delivery", startingModels[id].model.id));
   const record = vi.fn();
   const proxy = acpProxy(id, key, Math.ceil(acpFirstCallPrices[id]!.baseTicks / 100_000_000), signal, send, {
     meter: { tokens: 0, calls: 0, record },
   });
-  const body = { model: acpProfiles[id].model, messages: chat.body.messages };
+  const body = { model: acpProfiles[id].guest, messages: chat.body.messages };
   const display = { ...body, messages: [{ role: "system", content: instruction }, ...body.messages] };
   expect((await proxy.request({ ...chat, body: display })).status).toBe(403);
   expect(record).not.toHaveBeenCalled();
@@ -210,35 +212,30 @@ it("recognizes the structured Gemini invalid-key reply without releasing its bod
   expect(response.bodyUsed).toBe(true);
 });
 
-it("prices the capped native Gemini request and fits the per-call ceiling", () => {
-  const p = acpFirstCallPrices.antigravity!;
-  expect(p.baseTicks + p.inputTicksPerByte * 5580).toBeGreaterThan(50 * 100000000);
-  expect(p.baseTicks).toBe(900000 * acpProfiles.antigravity.input + 65536 * acpProfiles.antigravity.output);
-  expect(p.tokenHold).toBe(900000 + 65536);
-  expect(p.tokenHold).toBeLessThanOrEqual(1_000_000);
-  expect(fitsClaimTokenLimit("antigravity")).toBe(true);
-  expect(fitsClaimTokenLimit("antigravity-business")).toBe(true);
+it("tells the wallet what the first call with the starting model costs at most, by the bytes of the job", () => {
+  for (const id of Object.keys(acpProfiles) as (keyof typeof acpProfiles)[]) {
+    const { baseTicks, inputTicksPerByte } = firstCall(id, startingModels[id]);
+    expect(acpFirstCallPrices[id], id).toMatchObject({ baseTicks, inputTicksPerByte });
+    expect(fitsClaimTokenLimit(id), id).toBe(true);
+  }
+  expect(acpFirstCallPrices["antigravity-business"].needsExpiry).toBe(true);
 });
 
-it("leaves the other agents' first-call holds unchanged", () => {
-  expect(Object.fromEntries(Object.entries(acpFirstCallPrices).filter(([id]) => !id.startsWith("antigravity"))
-    .map(([id, p]) => [id, p.tokenHold]))).toEqual({ grok: 500000, opencode: 262144, "opencode-go": 262144, hermes: 131072, dsh: 131072 });
-});
-
-it("admits a Gemini request at the cap and refuses one over it before it leaves the host", async () => {
-  const gemini = Response.json({
+it("admits a request of 512 KiB and refuses a larger one before it leaves the host", async () => {
+  const send = vi.fn(async () => Response.json({
+    modelVersion: "gemini-3.8-flash",
     candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
     usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
-  });
-  const send = vi.fn(async () => gemini);
-  const proxy = acpProxy("antigravity", key, Math.ceil(acpFirstCallPrices.antigravity!.baseTicks / 100_000_000), signal, send, {
-    meter: { tokens: 0, calls: 0, record: vi.fn() },
-  });
-  const over = { ...google, body: { contents: [{ role: "user", parts: [{ text: "a".repeat(900_000) }] }] } };
-  expect((await proxy.request(over)).status).toBe(403);
+  }));
+  const proxy = acpProxy("antigravity", key, 750, signal, send, { meter: { tokens: 0, calls: 0, record: vi.fn() } });
+  const of = (bytes: number) => {
+    const body = { contents: [{ role: "user", parts: [{ text: "" }] }] };
+    body.contents[0]!.parts[0]!.text = "a".repeat(bytes - JSON.stringify(body).length);
+    return { ...google, body };
+  };
+  expect((await proxy.request(of(512 * 1024 + 1))).status).toBe(403);
   expect(send).not.toHaveBeenCalled();
-  const fits = { ...google, body: { contents: [{ role: "user", parts: [{ text: "a".repeat(800_000) }] }] } };
-  expect((await proxy.request(fits)).status).toBe(200);
+  expect((await proxy.request(of(512 * 1024))).status).toBe(200);
   expect(send).toHaveBeenCalledOnce();
 });
 

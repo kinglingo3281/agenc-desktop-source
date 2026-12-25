@@ -49,7 +49,7 @@ import {
 } from "../whisperEngine.js";
 import {
   PROVIDER_ENDPOINT_ENV_NAMES,
-  PROVIDER_KEY_SLOTS,
+  HIDDEN_KEY_NAMES,
   providerEnvOverrides,
   scrubProviderSecrets,
 } from "../providerEnvOverrides.js";
@@ -175,7 +175,7 @@ function authCommandSpawnEnv(): NodeJS.ProcessEnv {
   }
   const secretNames = new Set([
     "AGENC_XAI_API_KEY",
-    ...PROVIDER_KEY_SLOTS,
+    ...HIDDEN_KEY_NAMES,
     ...storedProviderNames,
     ...Object.keys(env).filter(
       (name) =>
@@ -231,7 +231,7 @@ function grokOauthProgressFromJson(
 function managementSpawnEnv(): NodeJS.ProcessEnv {
   return withCoreWhisperEngine(scrubProviderSecrets(spawnPathEnv(), [
     "AGENC_XAI_API_KEY",
-    ...PROVIDER_KEY_SLOTS,
+    ...HIDDEN_KEY_NAMES,
     ...listProviderKeys(),
   ]));
 }

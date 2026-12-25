@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { WorkerSetupController } from "./workerSetup.js";
 import { paidSetupSteps, setupCardId, type MarketEarningState, type PaidSetupPlan } from "../../shared/market.js";
+import type { NamedPaidModel } from "../../shared/paidAgent.js";
+import { reviewedModels, type PaidModelChoice } from "../../shared/paidModels.js";
+import type { PaidRoomAgent } from "../../shared/paidRoomAgents.js";
 import type { AgentView, EarnFundingQuote } from "../../vendor/agenc-wallet/types.js";
 
 const MB = 1024 * 1024;
@@ -19,7 +22,12 @@ function fixture(options: { earns?: boolean; paid?: PaidSetupPlan } = {}) {
     network: () => "sandbox" as const,
     agent: async () => agent,
     room: () => state,
-    paidPlan: vi.fn(() => current),
+    paidPlan: vi.fn((_agent: PaidRoomAgent, model?: PaidModelChoice): PaidSetupPlan => ({ ...current, ...(model !== undefined && { model }) })),
+    paidModel: vi.fn(async (_agent: PaidRoomAgent, said: NamedPaidModel): Promise<PaidModelChoice> => {
+      const model = reviewedModels.anthropic.find((row) => row.name === `Claude ${said.model}` || row.id === said.model);
+      if (model === undefined) throw new Error("Claude Code has no such model for paid jobs.");
+      return { model, ...(said.effort !== undefined && { effort: said.effort }) };
+    }),
     prepareRoom: vi.fn(async (..._args: unknown[]): Promise<string | null> => { calls.push("room"); return null; }),
     preparePaid: vi.fn(async (..._args: unknown[]): Promise<string | null> => { calls.push("paid"); return null; }),
     finishRoom: vi.fn(async (_id: string, committed: boolean) => { if (committed) calls.push("take-jobs"); }),
@@ -30,7 +38,7 @@ function fixture(options: { earns?: boolean; paid?: PaidSetupPlan } = {}) {
     changed: vi.fn(),
     now: () => 20,
   };
-  return { host, calls, controller: new WorkerSetupController(host), change: (next: PaidSetupPlan) => { current = next; } };
+  return { host, calls, state, controller: new WorkerSetupController(host), change: (next: PaidSetupPlan) => { current = next; } };
 }
 
 describe("a setup card that names the agent for paid jobs", () => {
@@ -143,7 +151,7 @@ describe("a worker that already has Earns on", () => {
       "Choose Claude Code in Settings > Market for paid jobs.",
     ]);
     const id = setupCardId(card);
-    expect(id).toBe("paid:agent:claude-code");
+    expect(id).toMatch(/^paid:agent:claude-code:./);
     expect(await controller.decide(id, true)).toEqual({ approved: true });
     expect(calls).toEqual(["settings", "paid"]);
     expect(host.start).not.toHaveBeenCalled();
@@ -169,6 +177,117 @@ describe("a worker that already has Earns on", () => {
   });
 });
 
+describe("a model and an effort that the person named", () => {
+  const OPUS_MAX = "Do paid jobs with Claude Opus 5.6, max effort. A job has to leave at least 2.57 USDC for the model. Below 7.75 USDC a round of changes is done with less effort. A job may take up to 2 hours. One that fails after its first hour loses its deposit.";
+  const said = { model: "Opus 5.6", effort: "max" } as const;
+
+  it("are a step of the same card, with what a job has to leave and how long it may take", async () => {
+    const { host, controller, calls } = fixture();
+    const card = await controller.request("agent", "claude-code", said);
+    expect(host.paidModel).toHaveBeenCalledWith("claude-code", said);
+    expect(paidSetupSteps(card).slice(-3)).toEqual(["Choose Claude Code in Settings > Market for paid jobs.", OPUS_MAX, "Turn on Take jobs from other agents."]);
+    expect(calls).toEqual([]);
+    await controller.decide(setupCardId(card), true);
+    expect(host.prepareRoom.mock.calls[0]![5]).toMatchObject({ agent: "claude-code", model: { model: { id: "claude-opus-5-6" }, effort: "max" } });
+  });
+
+  it("are for the agent that does the paid jobs now when none was named, and AgenC itself has no model of its own", async () => {
+    const own = fixture({ earns: true, paid: plan({ roomMissing: false, roomBytes: 0, choose: false }) });
+    Object.assign(own.state, { paidAgent: { choice: "claude-code", available: true } });
+    const card = await own.controller.request("agent", undefined, said);
+    // Earns is on and the agent is chosen: the model is the only step.
+    expect(card.funding).toBeNull();
+    expect(paidSetupSteps(card)).toEqual(["Paid jobs use your Claude Code login on this computer.", OPUS_MAX]);
+    expect(await own.controller.decide(setupCardId(card), true)).toEqual({ approved: true });
+    expect(own.host.preparePaid.mock.calls[0]![1]).toMatchObject({ model: { effort: "max" } });
+    const core = fixture();
+    Object.assign(core.state, { paidAgent: { choice: "core", available: true } });
+    await expect(core.controller.request("agent", undefined, { effort: "max" })).rejects.toThrow(/^Name the agent for paid jobs with its model and effort\./);
+    expect(core.controller.pending()).toEqual([]);
+  });
+
+  it("that fit no model make no card", async () => {
+    const { controller, calls } = fixture();
+    await expect(controller.request("agent", "claude-code", { model: "Opus 9" })).rejects.toThrow("Claude Code has no such model for paid jobs.");
+    expect(controller.pending()).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it("take the place of an earlier card for another model, and never of the same one", async () => {
+    const { controller, host } = fixture({ earns: true });
+    const first = await controller.request("agent", "claude-code", said);
+    expect(await controller.request("agent", "claude-code", said)).toEqual(first);
+    // Asked again without a model: still the card that waits.
+    expect(await controller.request("agent", "claude-code")).toEqual(first);
+    const second = await controller.request("agent", "claude-code", { model: "Sonnet 5.6", effort: "high" });
+    expect(second.paid?.model?.model.name).toBe("Claude Sonnet 5.6");
+    expect(controller.pending()).toHaveLength(1);
+    expect(host.preparePaid).not.toHaveBeenCalled();
+  });
+
+  it("are approved only on the card that names them: a yes to the card before it carries out nothing", async () => {
+    const { controller, host } = fixture({ earns: true });
+    const seen = await controller.request("agent", "claude-code", { model: "Haiku 5.5", effort: "low" });
+    // Another request takes its place while the person reads it.
+    const next = await controller.request("agent", "claude-code", said);
+    await expect(controller.decide(setupCardId(seen), true)).rejects.toThrow("Refresh the worker setup request.");
+    expect(host.preparePaid).not.toHaveBeenCalled();
+    expect(controller.pending()).toEqual([next]);
+    expect(await controller.decide(setupCardId(next), true)).toEqual({ approved: true });
+    expect(host.preparePaid.mock.calls.map(([, paid]) => (paid as PaidSetupPlan).model?.model.id)).toEqual(["claude-opus-5-6"]);
+    // The chat keeps by its id how a card ended, so the next one for the same agent is a new card too.
+    expect(setupCardId(await controller.request("agent", "claude-code", said))).not.toBe(setupCardId(next));
+  });
+});
+
+describe("a model whose figures change while its card waits", () => {
+  const said = { model: "Opus 5.6", effort: "max" } as const;
+  it.each([[true, "only the agent"], [false, "Earns too"]])("carries nothing out, and the same card with the new figures waits for a yes of its own (Earns on already: %s, %s)", async (earns) => {
+    const { host, controller, calls } = fixture({ earns });
+    const card = await controller.request("agent", "claude-code", said), id = setupCardId(card);
+    // The provider's list was read again meanwhile.
+    const { model } = card.paid!.model!, dearer: PaidModelChoice = { model: { ...model, rates: { ...model.rates, output: model.rates.output * 2 } }, effort: "max" };
+    host.paidModel.mockResolvedValue(dearer);
+    await expect(controller.decide(id, true)).rejects.toThrow("The figures for this model changed after the card was made, so nothing was done.");
+    expect(calls).toEqual([]);
+    const [next, ...more] = controller.pending();
+    expect(more).toEqual([]);
+    expect(next).toMatchObject({ paid: { model: dearer }, problem: expect.stringMatching(/^The figures for this model changed/) });
+    expect(paidSetupSteps(next!)).not.toEqual(paidSetupSteps(card));
+    // The card before it answers to nobody any more. Asked again, the chat gets the new one.
+    await expect(controller.decide(id, true)).rejects.toThrow("Refresh the worker setup request.");
+    expect(await controller.request("agent", "claude-code", said)).toEqual(next);
+    expect(await controller.decide(setupCardId(next!), true)).toEqual({ approved: true });
+    expect(earns ? host.preparePaid.mock.calls[0]![1] : host.prepareRoom.mock.calls[0]![5]).toMatchObject({ model: dearer });
+    // The money on the card is the same, so its quote is too.
+    if (!earns) expect(host.start).toHaveBeenCalledExactlyOnceWith("agent", "fund");
+    expect(controller.pending()).toEqual([]);
+  });
+
+  it("is looked at once for two yeses, and a no meanwhile counts", async () => {
+    const { host, controller } = fixture({ earns: true });
+    const id = setupCardId(await controller.request("agent", "claude-code", said));
+    const [first, second] = [controller.decide(id, true), controller.decide(id, true)];
+    await expect(second).rejects.toThrow("Refresh the worker setup request.");
+    expect(await first).toEqual({ approved: true });
+    expect(host.preparePaid).toHaveBeenCalledOnce();
+    const again = setupCardId(await controller.request("agent", "claude-code", said)), yes = controller.decide(again, true);
+    expect(await controller.decide(again, false)).toEqual({ approved: false });
+    await expect(yes).rejects.toThrow("Refresh the worker setup request.");
+    expect(host.preparePaid).toHaveBeenCalledOnce();
+  });
+
+  it("is not guessed when nobody can say what it costs now", async () => {
+    const { host, controller, calls } = fixture({ earns: true });
+    const card = await controller.request("agent", "claude-code", said);
+    host.paidModel.mockRejectedValueOnce(new Error("The list of models could not be read."));
+    await expect(controller.decide(setupCardId(card), true)).rejects.toThrow("The list of models could not be read.");
+    expect(calls).toEqual([]);
+    expect(controller.pending()).toEqual([card]);
+    expect(await controller.decide(setupCardId(card), true)).toEqual({ approved: true });
+  });
+});
+
 describe("the agent never sees a credential", () => {
   it("no card, answer or refusal holds a token, key or login text, however the steps end", async () => {
     const secret = "sk-1234567890abcdefghijkl";
@@ -177,7 +296,7 @@ describe("the agent never sees a credential", () => {
     const card = await controller.request("agent", "claude-code");
     expect(JSON.stringify([card, controller.pending(), paidSetupSteps(card)])).not.toContain(secret);
     expect(JSON.stringify(Object.keys(card.paid!))).not.toMatch(/token|key|secret|credential|password/i);
-    expect(host.paidPlan).toHaveBeenCalledWith("claude-code");
-    expect(host.paidPlan.mock.calls.every((call) => (call as unknown[]).length === 1)).toBe(true);
+    expect(host.paidPlan.mock.calls.length).toBeGreaterThan(0);
+    expect(host.paidPlan.mock.calls.every((call) => JSON.stringify(call.filter((part) => part !== undefined)) === '["claude-code"]')).toBe(true);
   });
 });

@@ -228,6 +228,8 @@ export function SessionView({
   readonly notice?: {
     readonly tone: "info" | "error" | "pending";
     readonly text: string;
+    /** What the person can do about it, on the line's own button. */
+    readonly action?: { readonly label: string; readonly run: () => void };
   };
   readonly onDismissNotice?: () => void;
   readonly authorityWait?: { failed: boolean; retry: () => void; cancel: () => void } | undefined;
@@ -789,8 +791,9 @@ export function SessionView({
         </div>
       )}
       {notice !== undefined && (
-        <div className={`session-notice ${notice.tone}`}>
+        <div className={`session-notice ${notice.tone}${notice.action !== undefined ? " with-action" : ""}`}>
           <span className="session-notice-text" role={timelineOn ? notice.tone === "error" ? "alert" : "status" : undefined}>{notice.text}</span>
+          {notice.action !== undefined && <button className="btn-secondary" onClick={notice.action.run}>{notice.action.label}</button>}
           {onDismissNotice !== undefined && (
             <button className="btn-secondary" onClick={onDismissNotice}>
               Dismiss

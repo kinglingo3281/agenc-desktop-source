@@ -410,6 +410,33 @@ describe("Settings > Market's own Solana connection, in the host", () => {
     30_000,
   );
 
+  it("hands over AgenC's connection beside a person's own, and none beside AgenC's or one from the environment", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "agenc-market-fake-service-")), service = join(folder, "service.mjs");
+    writeFileSync(service, [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'const dataDir = process.argv[process.argv.indexOf("--data-dir") + 1];',
+      "mkdirSync(dataDir, { recursive: true });",
+      'let buffered = "";',
+      'process.stdin.on("data", (chunk) => {',
+      "  buffered += chunk;",
+      '  if (!buffered.includes("\\n")) return;',
+      '  writeFileSync(join(dataDir, "started.json"), buffered);',
+      '  process.stdout.write(JSON.stringify({ ready: true }) + "\\n");',
+      "});",
+      "process.stdin.on('end', () => process.exit(0));",
+    ].join("\n"));
+    const agenc = "https://marketplace.agenc.tech/api/rpc?client=desktop-" + "a".repeat(32);
+    for (const [url, environment, standIn] of [[HELIUS, undefined, agenc], [HELIUS, "rpc.example", undefined], [agenc, undefined, undefined]] as const) {
+      const { store } = settingsStore({ environment });
+      store.save(HELIUS);
+      const { host, userDataPath } = start({ entry: { file: service, kind: "bundle" }, rpcUrl: () => url, ownConnection: { ...store, agencUrl: () => agenc } });
+      await host.ensureStarted();
+      const line = JSON.parse(readFileSync(join(userDataPath, "wallet", "started.json"), "utf8")) as { rpcUrl: string; standInUrl?: string };
+      expect([line.rpcUrl, line.standInUrl]).toEqual([url, standIn]);
+    }
+  }, 30_000);
+
   it("says AgenC's daily limit in its state, only while real money is on AgenC's connection, asking at most once a minute", async () => {
     let asked = 0;
     const until = Date.now() + 60 * 60_000;

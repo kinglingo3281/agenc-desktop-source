@@ -1,12 +1,8 @@
-import { randomUUID } from "node:crypto";
+// The room's side of a Chat Completions request: what its agent may ask, and what it gets back.
 import { isPiRoomAgent } from "../../../../shared/piRoomAgents.js";
 import type { ModelRoomAgent } from "../../../../shared/paidRoomAgents.js";
-import { modelProfile, count, object } from "./profiles.js";
-import { HERMES_GUEST_MODEL } from "./hermesJob.js";
-
-type Rates = { model: string; tool: string | null; input: number; cached: number; output: number };
-/** The model name the guest uses (Hermes: the room image's fixed placeholder; the host sends the job's real model). */
-const guestModel = (id: ModelRoomAgent, model: string) => id === "hermes" ? HERMES_GUEST_MODEL : isPiRoomAgent(id) ? "paid" : model;
+import { count, object } from "./profiles.js";
+import { MOST_MESSAGES, type RoomRequest, type RoomTurn } from "./turns.js";
 
 function bad(): never {
   throw new Error("Unsupported room model data.");
@@ -17,15 +13,17 @@ function stringContent(v: unknown): string {
     return bad();
   return v.map((b) => b.text).join("\n");
 }
-const allowsDescription = (id: ModelRoomAgent) => !isPiRoomAgent(id) && id !== "dsh";
-function commandArgs(s: unknown, description: boolean) {
+const CALL_ID = /^call_[a-f0-9]{32}$/;
+/** Whether the agent's command also takes a description. */
+export const allowsDescription = (id: ModelRoomAgent) => !isPiRoomAgent(id) && id !== "dsh";
+/** The arguments of a command, from the room's history or from a provider's answer. */
+export function commandArgs(s: unknown, description: boolean): { command: string; description?: string } {
   if (typeof s !== "string") return bad();
   const args: unknown = JSON.parse(s);
   if (
     !object(args) ||
     typeof args.command !== "string" ||
     !args.command.trim() ||
-    Buffer.byteLength(args.command) > 32768 ||
     Object.keys(args).some((k) => k !== "command" && !(description && k === "description")) ||
     (args.description !== undefined && typeof args.description !== "string")
   )
@@ -35,8 +33,9 @@ function commandArgs(s: unknown, description: boolean) {
     ...(typeof args.description === "string" && { description: args.description }),
   };
 }
-export function chatInput(id: ModelRoomAgent, b: Record<string, unknown>, profile: Rates = modelProfile(id)) {
-  const { model, tool } = profile;
+
+/** The room's request as plain turns. `guest` is the model name in the room's image, which never leaves the host. */
+export function roomChat(id: ModelRoomAgent, b: Record<string, unknown>, guest: string, tool: string): RoomRequest {
   const allowed = [
     "model",
     "messages",
@@ -58,14 +57,13 @@ export function chatInput(id: ModelRoomAgent, b: Record<string, unknown>, profil
       !(object(b.response_format) && ["text", "json_object"].includes(String(b.response_format.type))))
   )
     return bad();
-  if (b.model !== guestModel(id, model) || !Array.isArray(b.messages) || !b.messages.length || b.messages.length > 1024)
-    return bad();
-  const messages = b.messages.map((m) => {
+  if (b.model !== guest || !Array.isArray(b.messages) || !b.messages.length || b.messages.length > MOST_MESSAGES) return bad();
+  const turns = b.messages.map((m): RoomTurn => {
     if (!object(m) || !["system", "developer", "user", "assistant", "tool"].includes(String(m.role)))
       return bad();
     if (m.role === "tool") {
-      if (typeof m.tool_call_id !== "string" || !/^call_[a-f0-9]{32}$/.test(m.tool_call_id)) return bad();
-      return { role: "tool", tool_call_id: m.tool_call_id, content: stringContent(m.content) };
+      if (typeof m.tool_call_id !== "string" || !CALL_ID.test(m.tool_call_id)) return bad();
+      return { role: "tool", result: m.tool_call_id, text: stringContent(m.content) };
     }
     if (m.tool_calls !== undefined) {
       if (m.role !== "assistant" || !Array.isArray(m.tool_calls) || m.tool_calls.length !== 1) return bad();
@@ -73,25 +71,16 @@ export function chatInput(id: ModelRoomAgent, b: Record<string, unknown>, profil
       if (
         !object(t) ||
         typeof t.id !== "string" ||
-        !/^call_[a-f0-9]{32}$/.test(t.id) ||
+        !CALL_ID.test(t.id) ||
         t.type !== "function" ||
         !object(t.function) ||
         t.function.name !== tool
       )
         return bad();
-      return {
-        role: "assistant",
-        content: m.content == null ? "" : stringContent(m.content),
-        tool_calls: [
-          {
-            id: t.id,
-            type: "function",
-            function: { name: tool, arguments: JSON.stringify(commandArgs(t.function.arguments, allowsDescription(id))) },
-          },
-        ],
-      };
+      return { role: "assistant", text: m.content == null ? "" : stringContent(m.content),
+        call: { id: t.id, args: commandArgs(t.function.arguments, allowsDescription(id)) } };
     }
-    return { role: m.role, content: stringContent(m.content) };
+    return { role: String(m.role), text: stringContent(m.content) };
   });
   // Local function descriptions come from the CLI. Only our own foreground command schema can leave the host.
   if (
@@ -103,140 +92,32 @@ export function chatInput(id: ModelRoomAgent, b: Record<string, unknown>, profil
       ))
   )
     return bad();
-  const withTool =
-    b.tool_choice !== "none" &&
-    tool &&
-    Array.isArray(b.tools) &&
-    b.tools.some((t) => t.function.name === tool);
+  const offered = b.tool_choice !== "none" && Array.isArray(b.tools) && b.tools.some((t) => t.function.name === tool);
   // The pinned CLIs offer the room tool on job turns. Their separate system prompts name sessions.
-  const firstRole = messages[0]!.role;
-  if (!withTool && (firstRole === "system" || firstRole === "developer")) return bad();
-  const tools = [
-    {
-      type: "function",
-      function: {
-        name: tool,
-        description: "Run one foreground shell command inside the job room.",
-        parameters: {
-          type: "object",
-          properties: { command: { type: "string" }, ...(allowsDescription(id) && {description: {type: "string"}}) },
-          required: ["command"],
-          additionalProperties: false,
-        },
-      },
-    },
-  ];
-  // DeepSeek thinking turns require replaying private reasoning with tool results.
-  // This room sends only text and command results.
-  return { model, messages, ...(withTool && { tools }), stream: false,
-    ...(id === "dsh" && { thinking: { type: "disabled" } }) };
+  if (!offered && (turns[0]!.role === "system" || turns[0]!.role === "developer")) return bad();
+  return { turns, offered };
 }
 
-export function chatResult(
-  id: ModelRoomAgent,
-  response: Record<string, unknown>,
-  toolOffered: boolean,
-  boundCommand: (cmd: string) => string,
-  rates: Rates = modelProfile(id),
-) {
-  const { model, tool } = rates;
-  const u = response.usage;
-  if (!object(u)) return bad();
-  const prompt = u.prompt_tokens ?? (id === "grok" ? u.input_tokens : undefined);
-  const completion = u.completion_tokens ?? (id === "grok" ? u.output_tokens : undefined);
-  if (!count(prompt) || !count(completion) || !count(u.total_tokens)) return bad();
-  if (
-    (u.input_tokens !== undefined && u.input_tokens !== prompt) ||
-    (u.output_tokens !== undefined && u.output_tokens !== completion)
-  )
-    return bad();
-  const reasoning = object(u.completion_tokens_details)
-    ? (u.completion_tokens_details.reasoning_tokens ?? 0)
-    : 0;
-  if (!count(reasoning)) return bad();
-  // xAI can count reasoning separately. Only accept a total explained by the provider's fields.
-  const visible = prompt + completion;
-  if (u.total_tokens !== visible && !(id === "grok" && u.total_tokens === visible + reasoning)) return bad();
-  const output = u.total_tokens - prompt;
-  if (reasoning > output) return bad();
-  const detail = object(u.prompt_tokens_details) ? u.prompt_tokens_details.cached_tokens : undefined;
-  const cached = detail ?? (id === "dsh" ? u.prompt_cache_hit_tokens : undefined) ?? 0;
-  if (!count(cached) || cached > prompt) return bad();
-  if (id === "dsh" && ((u.prompt_cache_hit_tokens !== undefined && u.prompt_cache_hit_tokens !== cached) ||
-      (u.prompt_cache_miss_tokens !== undefined && u.prompt_cache_miss_tokens !== prompt - cached))) return bad();
-  const price = (prompt - cached) * rates.input + cached * rates.cached + output * rates.output;
-  const ticks = id === "grok" ? u.cost_in_usd_ticks : price;
-  if (!count(ticks)) return bad();
-  const usage = { prompt_tokens: prompt, completion_tokens: output, total_tokens: u.total_tokens };
-  return {
-    input: prompt,
-    output,
-    ticks,
-    reply: () => {
-      if (!Array.isArray(response.choices) || response.choices.length !== 1) return bad();
-      const c = response.choices[0];
-      if (!object(c) || !object(c.message) || c.message.role !== "assistant") return bad();
-      let ticket: { id: string; command: string } | null = null;
-      const text = c.message.content == null ? "" : stringContent(c.message.content);
-      let toolCalls;
-      let argumentsToCheck;
-      if (c.finish_reason === "tool_calls" && toolOffered) {
-        const ts = c.message.tool_calls;
-        if (
-          !Array.isArray(ts) ||
-          ts.length !== 1 ||
-          !object(ts[0]) ||
-          ts[0].type !== "function" ||
-          !object(ts[0].function) ||
-          ts[0].function.name !== tool
-        )
-          return bad();
-        const args = commandArgs(ts[0].function.arguments, allowsDescription(id));
-        argumentsToCheck = { ...args };
-        args.command = boundCommand(args.command);
-        if (id === "grok" && !args.description) args.description = "Run the job command.";
-        ticket = { id: "call_" + randomUUID().replaceAll("-", ""), command: args.command };
-        toolCalls = [
-          { id: ticket.id, type: "function", function: { name: tool, arguments: JSON.stringify(args) } },
-        ];
-      } else if (
-        c.finish_reason !== "stop" ||
-        !text.trim() ||
-        (c.message.tool_calls != null &&
-          !(Array.isArray(c.message.tool_calls) && !c.message.tool_calls.length))
-      )
-        return bad();
-      const message = { role: "assistant", content: text, ...(toolCalls && { tool_calls: toolCalls }) };
-      const header = { id: "chatcmpl-room", model: id === "hermes" ? HERMES_GUEST_MODEL : model, created: 0 };
-      const value = {
-        ...header,
-        object: "chat.completion",
-        choices: [{ index: 0, message, finish_reason: c.finish_reason }],
-        usage,
-      };
-      const frames = [
-        {
-          choices: [
-            {
-              index: 0,
-              delta: {
-                ...message,
-                ...(toolCalls && { tool_calls: toolCalls.map((t) => ({ ...t, index: 0 })) }),
-              },
-              finish_reason: null,
-            },
-          ],
-        },
-        { choices: [{ index: 0, delta: {}, finish_reason: c.finish_reason }] },
-        { choices: [], usage },
-      ];
-      const stream =
-        frames
-          .map(
-            (f) => "data: " + JSON.stringify({ ...header, object: "chat.completion.chunk", ...f }) + "\n\n",
-          )
-          .join("") + "data: [DONE]\n\n";
-      return { value, stream, ticket, text, filter: { value, argumentsToCheck }, providerFields: [text, ...Object.values(usage), ...Object.values(argumentsToCheck ?? {})] };
-    },
-  };
+/** What the room's agent is told that its own history weighs. It keeps its history short by these numbers. */
+export interface RoomUse { readonly input: number; readonly output: number }
+
+/** An answer as the room's agent reads it: text, or one command. */
+export function chatReply(model: string, tool: string, text: string, call: { id: string; args: object } | null, use: RoomUse) {
+  if (!count(use.input) || !count(use.output)) return bad();
+  const usage = { prompt_tokens: use.input, completion_tokens: use.output, total_tokens: use.input + use.output };
+  const toolCalls = call && [{ id: call.id, type: "function", function: { name: tool, arguments: JSON.stringify(call.args) } }];
+  const message = { role: "assistant", content: text, ...(toolCalls && { tool_calls: toolCalls }) };
+  const finish_reason = toolCalls ? "tool_calls" : "stop";
+  const header = { id: "chatcmpl-room", model, created: 0 };
+  const value = { ...header, object: "chat.completion", choices: [{ index: 0, message, finish_reason }], usage };
+  const delta = { ...message, ...(toolCalls && { tool_calls: toolCalls.map((t) => ({ ...t, index: 0 })) }) };
+  const frames = [
+    { choices: [{ index: 0, delta, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason }] },
+    { choices: [], usage },
+  ];
+  const stream =
+    frames.map((f) => "data: " + JSON.stringify({ ...header, object: "chat.completion.chunk", ...f }) + "\n\n").join("") +
+    "data: [DONE]\n\n";
+  return { value, stream, numbers: Object.values(usage) };
 }

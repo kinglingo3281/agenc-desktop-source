@@ -2845,7 +2845,7 @@ describe("quitting and starting real money again, after the final review", () =>
     expect(told).toBe(0);
   });
 
-  it("ends the whole wait at 30 minutes exactly, with a slow service manager looked at all along", async () => {
+  it("ends the whole wait a quarter of an hour after the longest job exactly, with a slow service manager looked at all along", async () => {
     vi.useFakeTimers();
     try {
       const { host, fake } = start({ earningLookMs: 5_000, quitWaitMaxMs: null });
@@ -2858,8 +2858,9 @@ describe("quitting and starting real money again, after the final review", () =>
       const wait = host.finishPaidJobs(() => undefined).then(() => {
         stoppedAt = Date.now() - begin;
       });
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
-      expect(stoppedAt).toBe(30 * 60_000);
+      // Two hours at max effort, and its delivery.
+      await vi.advanceTimersByTimeAsync(135 * 60_000);
+      expect(stoppedAt).toBe(135 * 60_000);
       await wait;
     } finally {
       vi.useRealTimers();

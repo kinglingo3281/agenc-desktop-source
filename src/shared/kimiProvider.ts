@@ -1,3 +1,4 @@
+import { REVIEWED_MODEL_METADATA } from "./reviewedModelMetadata.js";
 /** Stable Desktop contract for Moonshot's native global Kimi API. */
 export const KIMI_PROVIDER_ID = "kimi";
 export const KIMI_PROVIDER_NAME = "Kimi (Moonshot)";
@@ -15,10 +16,10 @@ export const KIMI_DEFAULT_REASONING_EFFORT = "max";
 export interface KimiChatModel {
   readonly model: string;
   readonly label: string;
-  readonly contextWindow: number;
+  readonly contextWindow: number | null;
   readonly maxOutputTokens?: number;
   readonly maxOutputTokensUpperLimit?: number;
-  readonly vision: true;
+  readonly vision: boolean;
   readonly tools: true;
   readonly efforts: readonly string[];
   readonly defaultEffort?: string;
@@ -26,13 +27,13 @@ export interface KimiChatModel {
 }
 
 /**
- * Moonshot's current global chat allowlist in product order. It is deliberately
+ * Moonshot's global chat models with Desktop's names and notes, in product order. It is deliberately
  * closed: Core rejects retired and unknown ids instead of silently routing them
  * through the old openai-compatible slot. Model windows and reasoning controls
  * mirror https://platform.kimi.ai/docs/api/models-overview.md; every row accepts
  * image input through Moonshot's uploaded-file/base64 multimodal protocol.
  */
-export const KIMI_CHAT_MODELS: readonly KimiChatModel[] = Object.freeze([
+const NAMED_KIMI_MODELS: readonly KimiChatModel[] = [
   {
     model: KIMI_DEFAULT_MODEL,
     label: "Kimi K3",
@@ -95,6 +96,12 @@ export const KIMI_CHAT_MODELS: readonly KimiChatModel[] = Object.freeze([
     efforts: [],
     effortNote: "Thinking is an on/off API control, enabled by default, not effort levels",
   },
+];
+/** The allowlist: the models above, then what a newer Core accepts besides. */
+export const KIMI_CHAT_MODELS: readonly KimiChatModel[] = Object.freeze([
+  ...NAMED_KIMI_MODELS,
+  ...Object.values(REVIEWED_MODEL_METADATA.kimi).filter((entry) => !NAMED_KIMI_MODELS.some((row) => row.model === entry.model))
+    .map((entry) => ({ ...entry, tools: true as const })),
 ]);
 
 const KIMI_CHAT_MODEL_BY_ID: ReadonlyMap<string, string> = new Map(

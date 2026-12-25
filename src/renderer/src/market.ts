@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { MARKET_EARNING_SETTINGS_EVENT, type MarketHostState, type MarketNetwork, type MarketOfferAsk } from "../../shared/market.js";
+import { MARKET_EARNING_SETTINGS_EVENT, type MarketHostState, type MarketNetwork, type MarketOfferAsk, type MarketOfferOutcome } from "../../shared/market.js";
 import { timelineEnabled } from "./timeline.js";
 import { formatUsd } from "../../vendor/agenc-wallet/format.js";
 import type { MethodParams, MethodResult, WalletMethod } from "../../vendor/agenc-wallet/protocol.js";
@@ -216,7 +216,7 @@ export async function decideOfferAsk(askId: string, approve: boolean, quoteId?: 
 }
 
 /** What became of a request that left the queue, in its own words, or null when nothing is kept. */
-export async function readOfferOutcome(askId: string): Promise<{ readonly ok: boolean; readonly words: string } | null> {
+export async function readOfferOutcome(askId: string): Promise<MarketOfferOutcome | null> {
   try {
     return (await window.agenc.marketOfferOutcome?.(askId)) ?? null;
   } catch {

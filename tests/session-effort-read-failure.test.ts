@@ -343,9 +343,14 @@ describe("canonical effort attachment failures", () => {
     await bridge.resumeSession(canonical);
     expect((await bridge.usage(canonical))?.reasoningEffort).toBe("max");
     chooseEffort(params => ({ applied: true, sessionId: params.sessionId }));
+    // The revived session already reports max, so the send needs no applyConfig.
     submit("max"); await idle();
     expect(calls("message.send")).toHaveLength(1);
-    expect(calls("session.applyConfig").at(-1)?.params).toEqual({ sessionId: resumedLive, reasoningEffort: "max" });
+    expect(calls("session.applyConfig")).toEqual([]);
+    // A different pick goes to the revived session before its send.
+    submit("low"); await idle();
+    expect(calls("message.send")).toHaveLength(2);
+    expect(calls("session.applyConfig").at(-1)?.params).toEqual({ sessionId: resumedLive, reasoningEffort: "low" });
   });
   it.each(["modern", "legacy"])("a failed canonical effort read must reject hydration (%s)", async mode => {
     await bridge.createSession(options);

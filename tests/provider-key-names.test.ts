@@ -32,7 +32,7 @@ afterEach(() => {
 const CORE_KEY_NAMES = ["XAI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LMSTUDIO_API_KEY", "OPENAI_COMPATIBLE_API_KEY", "OPENROUTER_API_KEY",
   "VENICE_API_KEY", "ABLIT_KEY", "GROQ_API_KEY", "DEEPSEEK_API_KEY", "MODEL_API_KEY", "DASHSCOPE_API_KEY", "QWEN_TOKEN_PLAN_API_KEY", "OLLAMA_API_KEY",
   "CEREBRAS_API_KEY", "ZAI_API_KEY", "ZAI_CODING_PLAN_API_KEY", "GEMINI_API_KEY", "MOONSHOT_API_KEY", "MISTRAL_API_KEY", "NVIDIA_API_KEY", "MINIMAX_API_KEY",
-  "GITHUB_TOKEN", "AWS_BEDROCK_ACCESS_KEY_ID"];
+  "GITHUB_TOKEN"];
 
 describe("the names of saved provider keys", () => {
   it.each([...new Set([...PROVIDER_CATALOG.flatMap((meta) => meta.envVar ?? []), ...CORE_KEY_NAMES])])("keeps a key under %s, a name Settings offers", (name) => {
@@ -42,7 +42,7 @@ describe("the names of saved provider keys", () => {
     expect(agencSpawnEnv()[name]).toBe("invented-key-0001");
   });
 
-  it.each(["NODE_OPTIONS", "PATH", "AGENC_HOME", "HTTPS_PROXY", "OPENAI_BASE_URL"])("keeps nothing under %s", (name) => {
+  it.each(["NODE_OPTIONS", "PATH", "AGENC_HOME", "HTTPS_PROXY", "OPENAI_BASE_URL", "AWS_BEDROCK_ACCESS_KEY_ID"])("keeps nothing under %s", (name) => {
     expect(() => setProviderKey(name, "invented-value")).toThrow("cannot keep a key for this provider");
     expect(() => getProviderKey(name)).toThrow("The provider key slot is invalid");
     expect(existsSync(file())).toBe(false);

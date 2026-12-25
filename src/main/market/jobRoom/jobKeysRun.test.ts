@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 const core = vi.hoisted(() => ({
   roomCall:vi.fn(async()=>({content:[{type:'text',text:'practice output'}]})),
-  prompt: vi.fn(), spawnAgent: vi.fn(async (_params: unknown) => ({ agentId: "worker" })),
+  inbox: [] as unknown[], prompt: vi.fn(), spawnAgent: vi.fn(async (_params: unknown) => ({ agentId: "worker" })),
   request: vi.fn(async () => ({})), stopAgent: vi.fn(async () => {}),
 }));
 vi.mock("../../../vendor/agenc-sdk/index.js", async original => ({
@@ -31,9 +31,10 @@ vi.mock("./coreRecord.js", async original => ({
 }));
 vi.mock("./probe.js", () => ({ roomSelfTest: async () => ({ ok: true, ms: 1, checks: [] }) }));
 vi.mock("./toolServer.js", () => ({ ROOM_SERVER_NAME: "room", ROOM_TOOL_DISPATCH_NAME: "tool",
-  startRoomToolServer: async () => ({ call:core.roomCall, endpoint: "http://localhost", token: "test", close: async () => {}, idle: async () => {}, commandCount: () => 0 }) }));
+  startRoomToolServer: async (_room: unknown, options: { takeInbox: () => Promise<unknown> }) => ({ call:async (...call: []) => { core.inbox.push(await options.takeInbox()); return core.roomCall(...call); }, endpoint: "http://localhost", token: "test", close: async () => {}, idle: async () => {}, commandCount: () => 0 }) }));
 
-import { coreTurnFailure, creditsRefusal, KEY_REFUSED_EXIT, keyRefusal, keyRefusalReason, noCreditsReason, noDeliveryExit, runJob } from "./job.js";
+import { coreTurnFailure, creditsRefusal, KEY_REFUSED_EXIT, keyRefusal, keyRefusalReason, noCreditsReason, noDeliveryExit, runJob, withoutMentions } from "./job.js";
+import { repositoryNote } from "./repository.js";
 
 function turnEnding(result: { finalMessage: string; stopReason: string; exitCode: number }, events: unknown[] = []) {
   core.prompt.mockImplementation(() => ({
@@ -234,6 +235,31 @@ it("treats a fenced or wrapped room tool request as a refused call, never as the
   expect(await job({payCents:5})).toMatchObject({ok:true,answer:"Finished."});
 });
 
+it("asks for the form of a tool request again each time in a long job, and gives up on two in a row",async()=>{
+  const bare=JSON.stringify({agenc_room:"run",arguments:{command:"echo practice"}});
+  const replies=(said:readonly string[])=>{
+    let calls=0;
+    core.prompt.mockImplementation(()=>({async *[Symbol.asyncIterator](){},result:async()=>({finalMessage:said[calls++]!,stopReason:"completed",exitCode:0})}));
+  };
+  core.roomCall.mockClear();
+  replies([bare,"Now the tests: "+bare,bare,bare,"```json\n"+bare+"\n```",bare,"Finished."]);
+  expect(await job({payCents:5})).toMatchObject({ok:true,answer:"Finished."});
+  expect(core.roomCall).toHaveBeenCalledTimes(4);
+  replies([bare,"Now the tests: "+bare,"I run them: "+bare,"Finished."]);
+  expect((await job({payCents:5})).ok).toBe(false);
+});
+
+it.each([[0.01,false],[0.04,true]])("tells the agent when little of the job's money is left (%d of 0.05 spent)",async(costUsd,told)=>{
+  const heard:string[]=[];
+  core.prompt.mockImplementation((message:string)=>{
+    heard.push(message);
+    const usage={type:"session_event",event:{type:"session_usage",payload:{runId:"r",totalTokens:9,modelCalls:heard.length,costUsd,hasUnknownCost:false,heldCostUsd:0}}};
+    return {async *[Symbol.asyncIterator](){yield usage;},result:async()=>({finalMessage:heard.length===1 ? JSON.stringify({agenc_room:"run",arguments:{command:"ls"}}) : "Finished.",stopReason:"completed",exitCode:0})};
+  });
+  expect(await job({payCents:5})).toMatchObject({ok:true,answer:"Finished."});
+  expect(heard.map(message=>message.includes("this job has little time or money left"))).toEqual([false,told]);
+});
+
 it("runs a capped session's local action through the same room and refuses other tools",async()=>{
   let calls=0;
   const action=(name:string)=>JSON.stringify({agenc_room:name,arguments:{command:"echo practice"}});
@@ -248,4 +274,21 @@ it("runs a capped session's local action through the same room and refuses other
   turnEnding({finalMessage:action("unknown"),stopReason:"completed",exitCode:0});
   expect((await job({payCents:5})).ok).toBe(false);
   expect(core.roomCall).toHaveBeenCalledTimes(1);
+});
+
+describe("the buyer's repository in AgenC's own room", () => {
+  it("goes in with the agent's first command, once, and the agent is told after the customer's request", async () => {
+    const repository = { owner: "octo", name: "hello", ref: "@scope/pkg@1.0.0", bytes: Buffer.from("an archive") };
+    core.inbox.length = 0;
+    const said = [JSON.stringify({ agenc_room: "run", arguments: { command: "ls" } }), JSON.stringify({ agenc_room: "run", arguments: { command: "ls" } }), "The review."], asked: string[] = [];
+    core.prompt.mockImplementation((message: string) => {
+      asked.push(message);
+      return { async *[Symbol.asyncIterator]() {}, result: async () => ({ finalMessage: said[asked.length - 1], stopReason: "completed", exitCode: 0 }) };
+    });
+    expect(await job({ request: "Review my code.", repository })).toMatchObject({ ok: true, answer: "The review." });
+    expect(core.inbox).toEqual([[{ name: "buyers-repository.tar.gz", bytes: repository.bytes }], []]);
+    // The name of a tag can hold an at sign, which Core would read as a mention.
+    expect(asked[0]).toContain("Review my code.\n----- END OF CUSTOMER REQUEST -----" + withoutMentions(repositoryNote(repository, "/work/pictures")));
+    expect(asked[0]).not.toContain("@");
+  });
 });

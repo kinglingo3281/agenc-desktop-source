@@ -16,9 +16,11 @@ import { useId, useState, type FormEvent } from "react";
 import { Select, type SelectOption } from "../Select.js";
 import { LockedSetting } from "./LockedSetting.js";
 import { businessRefusalView, roomMissing, usesOwnCredential } from "./paidAgentChoice.js";
+import { PaidCoreEffortRow, PaidModelRows } from "./PaidModelRows.js";
+import { MARKET_ROWS } from "./MarketSettings.js";
+import { settingAttrs } from "../../settingsSearch.js";
 import type { MarketEarningState } from "../../../../shared/market.js";
 import { CODEX_PLAN_UNAVAILABLE, paidJobsOff } from "../../../../shared/paidAgent.js";
-import { PLAN_CALL_LINE } from "../../../../shared/codexPlanMinimum.js";
 
 /** Agents that use the seller's own login on this computer. */
 const OWN_LOGIN = {
@@ -79,7 +81,6 @@ export function PaidAgentRow({
   const canGet = (id: AgentImageId) => state.images?.some((image) => image.id === id);
   const savedChoice = editing !== state.choice && state.profiles?.some(p => p.id === editing && p.saved);
   const ownKey = state.profiles?.find((p) => p.id === choice)?.own;
-  const firstCall = state.profiles?.find((p) => p.id === choice)?.firstCallCents;
   const unavailable = state.profiles?.find((p) => p.id === choice)?.unavailable;
   const keyLabel = state.profiles?.find((p) => p.id === editing)?.keyLabel;
   const inUse = state.choice !== "core" ? imageGroupOf(state.choice) : null;
@@ -168,16 +169,11 @@ export function PaidAgentRow({
   };
   return (
     <>
-      <div className="setting-row form-row market-paid-agent">
+      <div className="setting-row form-row market-paid-agent" {...settingAttrs(MARKET_ROWS.paidAgent)}>
         <div className="setting-text">
           <div className="setting-title">Agent for paid jobs</div>
           <p className="setting-desc">Changing agents stops the current paid job.</p>
-          {firstCall !== undefined && (
-            <p className="setting-desc">
-              Each model call needs at least ${(firstCall / 100).toFixed(2)} left in this round.
-              {choice === "pi-opencode-go" && " OpenCode applies your plan and any extra usage you enabled."}
-            </p>
-          )}
+          {choice === "pi-opencode-go" && <p className="setting-desc">OpenCode applies your plan and any extra usage you enabled.</p>}
           {ready && ownKey && <p>{ownKey}</p>}
           {ready && unavailable && <p>{unavailable}</p>}
           {planOff && (
@@ -208,7 +204,6 @@ export function PaidAgentRow({
             (usesOwnCredential(state, editing) || savedChoice) && (
             <div>
               {ownLogin(editing) && refusal?.signIn && <p>{notSignedInLine(editing, false)}</p>}
-              {editing === "codex-plan" && <p>{PLAN_CALL_LINE}</p>}
               <div className="setting-actions">
                 {ownLogin(editing) && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void checkLogin(editing)}>Check again</button>}
                 {(!ownLogin(editing) || receipt) && <button type="button" className="btn-secondary" disabled={busy} onClick={() => void save(editing)}>Use</button>}
@@ -306,6 +301,11 @@ export function PaidAgentRow({
           </p>
         )}
       </div>
+      {/* Model and effort belong to the agent that is saved, not to one that is only picked. */}
+      {ready && !editing && !planOff && !locked && state.choice !== "core" && state.model !== undefined && (
+        <PaidModelRows key={state.choice} agent={state.choice} choice={state.model} onSaved={onSaved} />
+      )}
+      {!editing && state.choice === "core" && state.core && <PaidCoreEffortRow core={state.core} onSaved={onSaved} />}
       {rows.map((image) => (
         <AgentImageRow
           key={image.group}

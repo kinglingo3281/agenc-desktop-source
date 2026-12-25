@@ -7,11 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({ app: { isPackaged: false, getPath: () => "/unused", getVersion: () => "test" }, shell: {} }));
 import { liveLocalModelDeps, startLocalRuntime } from "../src/main/localModels.js";
-import { PROVIDER_SECRET_ENV_NAMES, withoutAiKeys } from "../src/main/providerEnvOverrides.js";
+import { HIDDEN_KEY_NAMES, withoutAiKeys } from "../src/main/providerEnvOverrides.js";
 import { liveRuntimeDeps } from "../src/main/runtimes.js";
 
 const TOOLS = ["GITHUB_TOKEN", "GH_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
-const all = Object.fromEntries([...PROVIDER_SECRET_ENV_NAMES, "AGENC_XAI_API_KEY"].map((name) => [name, `invented-${name}`]));
+const all = Object.fromEntries([...HIDDEN_KEY_NAMES, "AGENC_XAI_API_KEY"].map((name) => [name, `invented-${name}`]));
 
 describe("the environment of a tool", () => {
   it("has the person's variables and what git, gh and Amazon's tools sign in with, and no AI key", () => {

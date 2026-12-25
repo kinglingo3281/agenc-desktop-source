@@ -483,6 +483,17 @@ export function registerMarketIpc(host: MarketHost, isTrustedShellDocument: Trus
     return host.setPaidAgent(choice, token, receipt);
   });
 
+  // The model and effort of that agent's paid jobs. A provider's own list is read when it is asked for.
+  ipcMain.handle("agenc:market:earning:models", (event, agent: unknown) => {
+    guard(event);
+    return host.paidModels(agent);
+  });
+
+  ipcMain.handle("agenc:market:earning:model", (event, agent: unknown, model: unknown, effort: unknown) => {
+    guard(event);
+    return host.setPaidModel(agent, model, effort);
+  });
+
   ipcMain.handle("agenc:market:earning:set", async (event, on: unknown): Promise<MarketEarningSaveResult> => {
     guard(event);
     if (typeof on !== "boolean") return { ok: false, message: EARNING_WORDS.notKept, state: host.earningState() };

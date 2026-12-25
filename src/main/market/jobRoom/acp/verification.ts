@@ -1,17 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { isPiRoomAgent } from "../../../../shared/piRoomAgents.js";
+import type { PaidModelChoice } from "../../../../shared/paidModels.js";
 import type { ModelRoomAgent } from "../../../../shared/paidRoomAgents.js";
-import { piProfiles } from "../pi/profiles.js";
 import { readReply } from "../connected/provider.js";
 import { providerFetch } from "../connected/upstream.js";
 import { readBusinessGrant, vertexModelUrl } from "./businessGrant.js";
-import { decodeHermesCredential } from "./hermesJob.js";
-import { acpProfiles, isGoogleAgent, object } from "./profiles.js";
+import { DEEPSEEK_LIST, decodeHermesCredential } from "./hermesJob.js";
+import { messagesRoute } from "./messagesApi.js";
+import { providerApi } from "./providerApi.js";
+import { acpProfiles, isGoogleAgent, jobChoice, object, roomProfile } from "./profiles.js";
 
 const CATALOG_BYTES = 2 * 1024 * 1024;
 
-export async function providerRefused(response: Response, google = false) {
-  if (response.status === 401 || response.status === 403) {
+/**
+ * Whether an answer refuses the login. A 401 does. A 403 can also be about the text that was sent, and in a job that is
+ * a stranger's: there `refusesLogin` asks the provider's own check first.
+ */
+export async function providerRefused(response: Response, google = false, refusesLogin = async () => true) {
+  if (response.status === 401 || (response.status === 403 && (await refusesLogin()))) {
     await response.body?.cancel();
     return true;
   }
@@ -32,12 +38,13 @@ export async function providerRefused(response: Response, google = false) {
   return false;
 }
 
-// The host checks its fixed model and permission routes without sending model input.
+// The host checks the seller's model and its permission routes without sending model input.
 export async function verifyAcpLogin(
   id: ModelRoomAgent,
   credential: string,
   send = providerFetch,
   lease?: { signal: AbortSignal; current: () => boolean },
+  chosen?: PaidModelChoice,
 ): Promise<"ok" | "refused" | "unavailable" | "missing-entitlement"> {
   const timeout = AbortSignal.timeout(5000);
   const signal = lease ? AbortSignal.any([lease.signal, timeout]) : timeout;
@@ -46,12 +53,14 @@ export async function verifyAcpLogin(
   const hermes = id === "hermes" ? decodeHermesCredential(credential) : null;
   if (id === "hermes" && !hermes) return "unavailable";
   if (hermes) credential = hermes.key;
-  const profile = hermes ? hermes.profile : pi ? piProfiles[id] : acpProfiles[id];
-  const model = profile.model;
+  const choice = jobChoice(id, chosen, hermes?.profile), model = choice.model.id;
+  const chatUrl = hermes ? hermes.profile.url : roomProfile(id).url;
   // Pi's OpenCode profiles use the same catalog entries and chat routes as the ACP ones.
   const catalog = id === "pi-opencode" ? "opencode" : id === "pi-opencode-go" ? "opencode-go" : id;
   const goSession = id === "opencode-go" || id === "pi-opencode-go" ? randomUUID() : undefined;
   const grant = id === "antigravity-business" ? readBusinessGrant(credential) : null;
+  // A model that this version cannot ask at all is never claimed for.
+  if (!messagesRoute(id, choice, credential) && !providerApi(id, choice, { hermes: hermes?.profile ?? null, ...(grant && { project: grant.project }) })) return "unavailable";
   const auth: Record<string, string> =
     id === "antigravity"
       ? { "x-goog-api-key": credential }
@@ -90,7 +99,7 @@ export async function verifyAcpLogin(
   // provider that checks authentication before returning a structured validation error.
   // A catalog read alone would also accept an OpenCode key with read-only access.
   async function checksInferenceAccess() {
-    const url = profile.url;
+    const url = chatUrl;
     const control = await request(url, {}, true);
     if (control.status !== 401 && control.status !== 403) {
       await control.body?.cancel();
@@ -127,6 +136,20 @@ export async function verifyAcpLogin(
           missing(e.loc[1]),
       )
     );
+  }
+  // The Console's list says what this key's workspace may use. Where it does not answer in the form known here, the public
+  // list of the same door says whether OpenCode offers the model at all. That one is asked without the key.
+  async function openCodeOffers(door: "opencode" | "opencode-go") {
+    const own = await readReply(await request("https://opencode.ai/console/api/v1/models"), CATALOG_BYTES).catch(() => null);
+    if (object(own?.opencode) || object(own?.["opencode-go"])) {
+      const list = own[door];
+      return object(list) && object(list.models) && object(list.models[model]) && list.models[model].id === model;
+    }
+    signal.throwIfAborted();
+    const answer = await send(`https://opencode.ai/zen/${door === "opencode-go" ? "go/" : ""}v1/models`, {
+      headers: { "user-agent": "AgenC-Desktop/1" }, credentials: "omit", redirect: "error", signal });
+    const { data } = await readReply(answer, CATALOG_BYTES);
+    return Array.isArray(data) && data.some((entry) => object(entry) && entry.id === model);
   }
   try {
     if (id === "grok") {
@@ -167,18 +190,11 @@ export async function verifyAcpLogin(
       // OpenAI checks the key before it validates an empty body on its Responses route.
       return id === "pi-anthropic" || (await checksInferenceAccess()) ? "ok" : "unavailable";
     }
-    if (catalog === "opencode" || catalog === "opencode-go") {
-      const provider = (await probe("https://opencode.ai/console/api/v1/models", undefined, CATALOG_BYTES))[catalog];
-      return object(provider) &&
-        object(provider.models) &&
-        object(provider.models[model]) &&
-        provider.models[model].id === model &&
-        (await checksInferenceAccess())
-        ? "ok"
-        : "unavailable";
-    }
+    // The chat route says first whether the key is good.
+    if (catalog === "opencode" || catalog === "opencode-go")
+      return (await checksInferenceAccess()) && (await openCodeOffers(catalog)) ? "ok" : "unavailable";
     if (id === "hermes" || id === "dsh") {
-      const url = id === "dsh" ? acpProfiles.dsh.modelsUrl : hermes!.profile.modelsUrl;
+      const url = id === "dsh" ? DEEPSEEK_LIST : hermes!.profile.modelsUrl;
       if (hermes?.profile.inferenceCheck && !(await checksInferenceAccess())) return "unavailable";
       const { data } = await probe(url, undefined, CATALOG_BYTES);
       return Array.isArray(data) && data.some((entry) => object(entry) && entry.id === model)
@@ -187,10 +203,7 @@ export async function verifyAcpLogin(
     }
     if (pi || !(id === "antigravity" || id === "antigravity-business")) return "unavailable";
     if (id === "antigravity-business" && !grant) return "unavailable";
-    const url = grant
-      ? vertexModelUrl(grant.project)
-      : acpProfiles.antigravity.url.split(":generateContent")[0];
-    const generation = url + ":generateContent";
+    const generation = (grant ? vertexModelUrl(grant.project, model) : acpProfiles.antigravity.url + model) + ":generateContent";
     // An empty body cannot generate output. Require authentication before validation on this model route.
     const control = await request(generation, {}, true);
     if (!(await providerRefused(control, true))) {

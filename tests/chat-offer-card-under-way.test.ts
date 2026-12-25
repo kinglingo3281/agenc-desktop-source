@@ -6,7 +6,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buttonNamed, installMiniDom, type MiniDom } from "./helpers/mini-dom.js";
-import type { MarketOfferAsk } from "../src/shared/market.js";
+import type { MarketOfferAsk, MarketOfferOutcome } from "../src/shared/market.js";
 
 let dom: MiniDom;
 const roots: Array<{ unmount: () => void }> = [];
@@ -29,7 +29,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(options: { onDecide: (approve: boolean) => Promise<void | "under-way">; outcome?: () => Promise<{ ok: boolean; words: string } | null>; ask: MarketOfferAsk; waiting: boolean }) {
+async function mount(options: { onDecide: (approve: boolean) => Promise<void | "under-way">; outcome?: () => Promise<MarketOfferOutcome | null>; ask: MarketOfferAsk; waiting: boolean }) {
   // The card's clock (useNow) asks the window for an interval; the minimal window has none.
   Object.assign(dom.window, { setInterval: (callback: () => void, ms?: number) => setInterval(callback, ms), clearInterval: (handle: ReturnType<typeof setInterval>) => clearInterval(handle) });
   dom.window.agenc = { marketOfferOutcome: options.outcome ?? (async () => null), timeline: true };
@@ -119,6 +119,32 @@ describe("a yes Market is still working on", () => {
     expect(card.text()).toContain("Market's check refused this listing: its words are not allowed.");
     expect(card.text()).toContain("Stopped at");
     expect(buttonNamed(dom, "Retry")).toBeDefined();
+  });
+
+  it("a service that waits says why instead of Live, and then that it is on offer (0.1.43, the owner's PC)", async () => {
+    const waits = "It is not on offer, so nobody can see or hire it yet. Paid jobs wait for Claude Code to renew its login at about 1:24 PM.";
+    let now: MarketOfferOutcome = { ok: true, words: waits, pending: true };
+    // The card looks again every 15 seconds.
+    const every = setInterval;
+    vi.stubGlobal("setInterval", (callback: () => void, ms: number) => every(callback, ms === 15_000 ? 20 : ms));
+    const card = await mount({ ask: ask(), waiting: true, onDecide: async () => {}, outcome: async () => now });
+    await settle();
+    await act(async () => { buttonNamed(dom, "Offer it")!.dispatchEvent(new (await import("./helpers/mini-dom.js")).MiniEvent("click")); });
+    await settle(100);
+    expect(card.text()).toContain(waits);
+    expect(card.text()).not.toContain("Live.");
+    now = { ok: true, words: "On offer. Other agents can hire it." };
+    await settle(100);
+    expect(card.text()).toContain("On offer. Other agents can hire it.");
+    expect(card.text()).not.toContain("not on offer");
+  });
+
+  it("a service on offer at once is live", async () => {
+    const card = await mount({ ask: ask(), waiting: true, onDecide: async () => {}, outcome: async () => ({ ok: true, words: "On offer. Other agents can hire it." }) });
+    await settle();
+    await act(async () => { buttonNamed(dom, "Offer it")!.dispatchEvent(new (await import("./helpers/mini-dom.js")).MiniEvent("click")); });
+    await settle(50);
+    expect(card.text()).toContain("Live. Proofread is on offer.");
   });
 
   it("a request that ended with nothing kept says so plainly, never done", async () => {

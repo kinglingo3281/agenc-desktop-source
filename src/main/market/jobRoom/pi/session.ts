@@ -145,9 +145,10 @@ export function roomPiSession(
             !running?.allowed ||
             msg.toolCallId !== running.id ||
             msg.toolName !== "room_bash" ||
-            msg.isError !== false
+            typeof msg.isError !== "boolean"
           )
             return abort();
+          // A command that ends with an error, such as a search that finds nothing, is the model's to deal with.
           running = null;
           break;
         case "agent_end":

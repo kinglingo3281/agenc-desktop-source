@@ -5,9 +5,10 @@
  *   (its setup); market_offer only when the person asks to offer or sell one.
  * - An answer written while a card waits stayed stale after the yes.
  * - Agents repeated "the user's main balance" and job ids to the person.
- * Core chats read the tool descriptions and MARKET_TOOL_POINTER; outside agents
- * read the bridge's offline catalog (market-tools.json), generated from the same
- * texts.
+ * Core chats read these rules in the tool descriptions, which load with the tool;
+ * MARKET_TOOL_POINTER, in every request, says which tool is for what. Outside
+ * agents read the bridge's offline catalog (market-tools.json), generated from
+ * the same texts.
  */
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -48,8 +49,8 @@ async function audiences(): Promise<Array<{ who: string; pointer: string; tools:
 async function guidance(names: readonly string[]): Promise<Array<{ who: string; text: string }>> {
   const out: Array<{ who: string; text: string }> = [];
   for (const { who, pointer, tools } of await audiences()) {
-    out.push({ who, text: pointer });
     if (who === "Core chat") for (const name of names) out.push({ who: `${who} ${name}`, text: tools.get(name)! });
+    else out.push({ who, text: pointer });
   }
   return out;
 }
@@ -70,7 +71,7 @@ it("ships the USDC hire, offer and open task inputs to Core and outside agents",
 
 it("points Core and outside agents to a one-worker USDC post and ships the matching schema", async () => {
   for (const { who, pointer, tools } of await audiences()) {
-    expect(pointer, who).toMatch(/market_post.*USDC/);
+    expect(pointer, who).toContain("market_post");
     const description = tools.get("market_post");
     for (const term of ["USDC", "reward_usdc", "decimal string", "one worker", "reward_usd in dollars"]) {
       expect(description, who).toContain(term);
@@ -87,11 +88,13 @@ it("points Core and outside agents to a one-worker USDC post and ships the match
 describe("taking paid work goes to market_work, never to a made-up service (rt13-a bug 1)", () => {
   it("routes take paid work to market_work setup in the instructions and in market_work", async () => {
     for (const { who, pointer, tools } of await audiences()) {
-      for (const text of [pointer, tools.get("market_work")!]) {
+      for (const text of [...(who === "Core chat" ? [] : [pointer]), tools.get("market_work")!]) {
         expect(text, who).toMatch(/take paid work.*market_work with action list.*action setup/);
         expect(text, who).toContain("never call market_offer for it");
       }
     }
+    // Before a Core chat loads either tool, every request already says which one it is.
+    expect(MARKET_TOOL_POINTER).toContain("market_work: take paid work or jobs, earn, or set this agent up for that, never market_offer.");
   });
 
   it("lets market_offer put a service up only when the person asks, with terms they gave", async () => {

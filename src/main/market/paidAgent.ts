@@ -19,8 +19,9 @@ const HOST_NAME: Record<HostLoginId, string> = { claude: "Claude Code", codex: "
 /**
  * Claude Code renews its own login only in the login's last 5 minutes: its credential check is
  * `now + 300000 >= expiresAt` (Claude Code 2.1.331), and `claude auth status --json`, the renewal Desktop runs, does
- * nothing earlier. Desktop asks the room's login to last as long as a job may run (13 minutes), so from about 13
- * minutes before the login ends until Claude Code's last 5 no renewal can give it one that lasts: paid jobs wait,
+ * nothing earlier. Desktop asks the room's login to last as long as a job may run (`paidJobMs`: 13 minutes up to medium
+ * effort, two hours at max), so from that long before the login ends until Claude Code's last 5 minutes no renewal can
+ * give it one that lasts: paid jobs wait,
  * and the room is told so in plain words (`RoomLoginProblem`). Codex renews whenever asked (`refreshToken: true`).
  */
 export const CLAUDE_RENEWS_IN_LAST_MS = 5 * 60_000;
@@ -53,7 +54,7 @@ export const ROOM_AGENT_ONLY = "room-agent";
 export const validRoomToken = (v: unknown): v is string =>
   typeof v === "string" && /^[A-Za-z0-9._~-]{16,8192}$/.test(v);
 export const validLoginVersion = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
-const staging = /^\.paid-agent(?:\.json|-salt|-claim\.[a-f0-9]{64}\.[a-f0-9]{64})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:\.cache)?$/;
+const staging = /^\.paid-agent(?:\.json|-models\.json|-checked-model\.json|-salt|-claim\.[a-f0-9]{64}\.[a-f0-9]{64})\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:\.cache)?$/;
 const PAID_AGENT_EPOCH = PAID_AGENT_FILE + ".epoch";
 const unresolved = ".paid-agent-denied.unidentified";
 const refusal = (version: string) => ".paid-agent-refused." + version;
@@ -202,6 +203,14 @@ export function parkPaidEntitlement(folder: string, version: string, agent: Paid
     renameSync(temp, marker);
     syncFolder(folder);
   } finally { rmSync(temp, {force:true}); }
+}
+
+/** Another model was chosen: that the account could not use the last one says nothing about this one. */
+export function unparkPaidEntitlement(folder: string): void {
+  try {
+    const { id, version } = storedSlot(folder);
+    rmSync(join(folder, ".paid-agent-entitlement." + id + "." + version), { force: true });
+  } catch { /* No login is saved. */ }
 }
 
 export function tokenTag(folder: string, token: string, agent: PaidRoomAgent = "claude-code"): string {
@@ -659,7 +668,7 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
     if (slot.id === businessAgent && logins.agy) return freshBusiness(slot, lifetimeMs);
     return roomLogin();
   }
-  const near = (expires: number, lifetimeMs: number) => expires - Date.now() <= Math.min(15 * 60_000, Math.max(0, lifetimeMs)) + 15_000;
+  const near = (expires: number, lifetimeMs: number) => expires - Date.now() <= Math.max(0, lifetimeMs) + 15_000;
   async function freshHost(slot: ReturnType<typeof storedSlot>, harness: HostLoginId, lifetimeMs: number) {
     const recovering = codexCredentialRefused(folder, slot);
     const saved = recovering ? storedHost(slot.id) : hostSession(slot.id);
@@ -745,6 +754,10 @@ export function paidAgentStore(folder: string, sealer: SecretSealer, logins: Hos
         { markPaidAgentRefused(folder, slot.version, businessToken(slot), undefined, businessAgent); keepRefusalLine(slot.version, error); }
       throw new RoomLoginProblem("Antigravity could not renew this login.", renewalCode(error));
     }
+    // Its program can hand back the login it has for as long as that lasts. The first check after its end gets a new one.
+    const ends = decodeBusinessGrant(businessToken(storedSlot(folder)))?.expires ?? 0;
+    if (ends > Date.now() && ends - Date.now() < lifetimeMs)
+      throw new RoomLoginProblem("The Antigravity login ends before this job can finish.", "wait", ends);
     return roomLogin();
   }
   /** Why a login that was read gave no token: a refused own login asks for its sign-in (or says Settings says why), a pasted one for a new one. */

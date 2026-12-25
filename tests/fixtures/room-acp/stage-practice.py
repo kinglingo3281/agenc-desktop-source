@@ -19,16 +19,18 @@ flag = lambda name: Path(Path(__file__).with_name(name).read_text().strip()).exi
 deepseek = sys.argv[5] == "hermes" and (flag("hermes-deepseek-flag.txt") or flag("hermes-providers-flag.txt"))
 if deepseek:
     route = "https://api.deepseek.com/v1/chat/completions"
+# A job is answered in pieces, on an address of its own at Google.
+routes = [route] + ([route.replace(":generateContent", ":streamGenerateContent") + "?alt=sse"] if sys.argv[5] == "antigravity" else [])
 connected = app / "src/main/market/jobRoom/connected"
 (connected/"upstream.ts").write_text("""
 export const providerFetch: typeof fetch = (input, init) => {
   const url = new URL(String(input));
-  if (![EXPECTED_ROUTE, "https://api.x.ai/v1/api-key", "https://api.x.ai/v1/models/grok-4.7",
+  if (![...EXPECTED_ROUTES, "https://api.x.ai/v1/api-key", "https://api.x.ai/v1/models/grok-4.7",
         "https://opencode.ai/console/api/v1/models", "https://inference-api.nousresearch.com/v1/models", "https://api.deepseek.com/v1/models"].includes(url.href))
     throw new Error("Unexpected test route.");
-  return fetch("http://127.0.0.1:PORT" + url.pathname,init);
+  return fetch("http://127.0.0.1:PORT" + url.pathname + url.search,init);
 };
-""".replace("EXPECTED_ROUTE", json.dumps(route)).replace("PORT", str(port)))
+""".replace("EXPECTED_ROUTES", json.dumps(routes)).replace("PORT", str(port)))
 code = connected/"run.ts"
 anchor = "    if (proxy.loginRefused())"
 src = code.read_text()

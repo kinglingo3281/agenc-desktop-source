@@ -23,8 +23,10 @@ describe("what the wallet service is started with", () => {
     expect(new URL(first).searchParams.get("client")).toMatch(/^bot-[0-9a-f]{32}$/);
     expect((startLine(paths, "mainnet") as { rpcUrl: string }).rpcUrl).toBe(first);
     expect(connectionInfo(paths).own).toBe(false);
+    // Beside AgenC's the wallet service has Solana's public one by itself, and beside the owner's it needs AgenC's.
+    expect(startLine(paths, "mainnet")).not.toHaveProperty("standInUrl");
     writeWhole(paths.connection, JSON.stringify({ url: "https://solana.example/?api-key=invented" }));
-    expect(startLine(paths, "mainnet")).toMatchObject({ rpcUrl: "https://solana.example/?api-key=invented" });
+    expect(startLine(paths, "mainnet")).toMatchObject({ rpcUrl: "https://solana.example/?api-key=invented", standInUrl: first });
     expect(connectionInfo(paths)).toEqual({ own: true, host: "solana.example" });
   });
   it("is a program in which a signal opens no debugger", async () => {

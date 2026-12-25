@@ -177,6 +177,7 @@ const roomResults = createRoomResultWatch({
   call: (method, params) => marketHost.call(method as Parameters<typeof marketHost.call>[0], { ...params, workWatch: true }),
   cards: chatCards,
   answers: workAnswers,
+  jobMs: () => marketHost.paidJobMs(),
 });
 // Set once the app is ready: a desktop notification cannot be made before.
 let notifyMarket: ReturnType<typeof createMarketNotifier> | null = null;
@@ -760,8 +761,8 @@ if (!gotLock) {
   // A paid job runs its Core session in Core's daemon, and a wallet this app
   // runs ends with it: while an agent may be doing one, in this app's wallet
   // or in the background, the windows go and the app, Core's daemon included,
-  // keeps running until the job is done (marketHost.finishPaidJobs, 30
-  // minutes at most), said once in a notification. Opening the app again
+  // keeps running until the job is done (marketHost.finishPaidJobs, a little
+  // over the longest job at most), said once in a notification. Opening the app again
   // keeps it open.
   const quitting = createPaidJobQuit({
     hideWindows: () => {

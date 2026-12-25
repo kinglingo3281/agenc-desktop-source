@@ -18,6 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PROVIDER_ENV_GROUPS } from "../../providerEnvOverrides.js";
 import { PROVIDER_AUTH_ENV } from "../../../shared/providerAuth.js";
 import { roomLoginReason, roomLoginWords, type RoomLoginReason } from "../../../shared/paidAgent.js";
+import type { PaidModelChoice } from "../../../shared/paidModels.js";
 
 /** Beside the per-agent rooms (`<market-jobs>/<agent>`), as the room host's socket. */
 export const JOB_KEYS_SOCKET = ".job-keys.sock";
@@ -217,9 +218,9 @@ export async function readJobKeys(roomDir: string, timeoutMs = 10_000, own = fal
   return { env: check ? {} : keysForProvider(onlyKeyNames(answer.env), model?.provider ?? null, own), missing, model };
 }
 
-/** Desktop verifies the selected generation on the host. Only its outcome crosses the socket. */
-export async function checkRoomProvider(folder: string, version: string, signal?: AbortSignal): Promise<string | null> {
-  const answer = await ask(folder, { method: "verify", version }, 55_000, signal);
+/** Desktop verifies the selected generation on the host. Only its outcome crosses the socket. `held`: what a job in hand runs on. */
+export async function checkRoomProvider(folder: string, version: string, signal?: AbortSignal, held?: PaidModelChoice): Promise<string | null> {
+  const answer = await ask(folder, { method: "verify", version, ...(held && { held }) }, 55_000, signal);
   return answer?.problem === null ? null : typeof answer?.problem === "string" ? answer.problem : "The selected job room changed.";
 }
 

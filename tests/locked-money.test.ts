@@ -191,6 +191,7 @@ describe("Settings > Market with a saved value that does not open", () => {
     await view.press("Try that entry");
     expect(agenc.openEarlierKey).toHaveBeenCalledOnce();
     expect(view.text()).toContain("Set. Market connects through rpc.example.com.");
+    expect(view.text()).toContain("If it does not answer, Market goes on through AgenC's connection until it does.");
     expect(view.button("Try that entry")).toBeUndefined();
   });
 });

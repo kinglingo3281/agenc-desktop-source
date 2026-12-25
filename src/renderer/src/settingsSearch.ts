@@ -164,7 +164,8 @@ function prepare(entry: SearchEntry): Prepared {
  * needs at least one of them in its own label, words or description, so a
  * section's name alone lists the section, not each of its rows. A section's
  * plain words count for less than a row's: "dark" is the theme before it is
- * Appearance.
+ * Appearance. Several words that are one of a row's plain words as they stand
+ * ("paid jobs") name that row, before a row that only has them in its label.
  */
 export function scoreEntry(entry: SearchEntry, query: string): number {
   const tokens = searchWords(query);
@@ -187,6 +188,7 @@ export function scoreEntry(entry: SearchEntry, query: string): number {
   const label = prepared.name.join(" ");
   if (label === typed) score += 20;
   else if (label.startsWith(typed)) score += 12;
+  else if (tokens.length > 1 && !entry.isSection && entry.also?.some((words) => searchWords(words).join(" ") === typed)) score += 6;
   // A section comes before its own rows when both match as well.
   return entry.isSection ? score + 1 : score;
 }

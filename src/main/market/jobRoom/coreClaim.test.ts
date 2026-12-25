@@ -4,6 +4,7 @@ import { join, dirname } from "node:path";
 import { expect, it } from "vitest";
 import { roomClaim } from "../../../../tests/fixtures/room-agent/claim.js";
 import { openCoreClaim } from "./coreClaim.js";
+import { CLAIM_CALLS, CLAIM_TOKENS } from "./modelCall.js";
 
 it("gives a Core revision only the remaining claim tokens, calls and cents", () => {
   const dir = mkdtempSync(join(tmpdir(), "core-budget-"));
@@ -12,13 +13,13 @@ it("gives a Core revision only the remaining claim tokens, calls and cents", () 
     const initial = openCoreClaim(first, 8, false);
     initial.begin();
     expect(JSON.parse(readFileSync(first.round + ".counts", "utf8"))).toEqual({
-      tokens: 1_000_000,
-      calls: 64,
+      tokens: CLAIM_TOKENS,
+      calls: CLAIM_CALLS,
     });
     initial.observe({
       runId: "first",
-      totalTokens: 800000,
-      modelCalls: 61,
+      totalTokens: CLAIM_TOKENS - 200_000,
+      modelCalls: CLAIM_CALLS - 3,
       costUsd: 0.071,
       heldCostUsd: 0,
       hasUnknownCost: false,
@@ -41,8 +42,21 @@ it("gives a Core revision only the remaining claim tokens, calls and cents", () 
   }
 });
 
-it.each([{costUsd:0.1,totalTokens:8,modelCalls:1}, {costUsd:0.01,totalTokens:1_000_000,modelCalls:1},
-  {costUsd:0.01,totalTokens:8,modelCalls:64}])("leaves the measured receipt intact when no repair fits", measured => {
+it("leaves a job its time and money: neither the tokens nor the calls of a long one end it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "core-long-"));
+  try {
+    const claim = roomClaim(dir, 1500, 1500, "core"), session = openCoreClaim(claim, 1500, false);
+    // Thirteen dollars of Claude Opus 5.6 over two hundred calls, most of it read from the cache.
+    session.begin();
+    session.observe({ runId: "long", totalTokens: 40_000_000, modelCalls: 200, costUsd: 13, heldCostUsd: 0, hasUnknownCost: false });
+    session.finish();
+    expect(() => session.begin()).not.toThrow();
+    session.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it.each([{costUsd:0.1,totalTokens:8,modelCalls:1}, {costUsd:0.01,totalTokens:CLAIM_TOKENS,modelCalls:1},
+  {costUsd:0.01,totalTokens:8,modelCalls:CLAIM_CALLS}])("leaves the measured receipt intact when no repair fits", measured => {
   const dir = mkdtempSync(join(tmpdir(), "core-repair-"));
   try {
     const claim = roomClaim(dir,10,10,"core"), session = openCoreClaim(claim,10,false);
@@ -100,7 +114,7 @@ it("keeps a round whose call Core refused before sending it known and unspent, s
     expect(JSON.parse(readFileSync(claim.round + ".counts", "utf8"))).toEqual({ tokens: 0, calls: 0 });
     expect(JSON.parse(readFileSync(claim.receipt, "utf8"))).toEqual({ costUsd: 0 });
     const retry = openCoreClaim(againReceipt(claim, 24), 24, true);
-    expect(retry).toMatchObject({ tokens: 1_000_000, calls: 64, payCents: 24 });
+    expect(retry).toMatchObject({ tokens: CLAIM_TOKENS, calls: CLAIM_CALLS, payCents: 24 });
     retry.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -116,7 +130,7 @@ it("leaves a round whose turn reported no use unknown, so nothing continues it",
     first.finish();
     first.close();
     expect(JSON.parse(readFileSync(claim.round + ".usage", "utf8"))).toEqual({ reservedCents: 24, costUsd: null });
-    expect(JSON.parse(readFileSync(claim.round + ".counts", "utf8"))).toEqual({ tokens: 1_000_000, calls: 64 });
+    expect(JSON.parse(readFileSync(claim.round + ".counts", "utf8"))).toEqual({ tokens: CLAIM_TOKENS, calls: CLAIM_CALLS });
     expect(() => openCoreClaim(againReceipt(claim, 24), 24, true)).toThrow(/unknown or exhausted/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

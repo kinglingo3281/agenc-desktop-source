@@ -128,17 +128,21 @@ export const ROOM_LIMITS: RoomLimits = {
   cpus: 2,
   diskBytes: 2 * 1024 * 1024 * 1024,
   outputBytes: 4 * 1024 * 1024,
-  // About one start in a thousand hangs before it is ready, its processors asleep for good. A healthy machine is ready
-  // in a second or so: with six at once on two processors, the slowest was done and gone after 7.8 s.
+  // A machine that hangs in its start is never ready. A healthy one is in a second or so: with six at once on two
+  // processors, the slowest was done and gone after 7.8 s.
   readyMs: 12_000,
 };
 
 /** A command's text may be this long. */
 export const MAX_COMMAND_BYTES = 1024 * 1024;
-/** One command may run this long. */
-export const MAX_COMMAND_SECS = 900;
+/** An agent's whole session is one command of its room: two hours at max effort (`jobTime`), and the room's start and end. */
+export const MAX_SESSION_SECS = 2 * 3600 + 300;
 /** Time allowed on top of a command's own limit for the machine to start and stop. */
 const MACHINE_GRACE_MS = 20_000;
+/** The guest's last word: the exit code of its command, or why there is none. Then it writes its disk and switches itself off. */
+export const LAST_WORD = /^(?:exit \d{1,3}|failed [a-z-]{1,60})$/m;
+/** That takes a second or so. Now and then it never ends, like a start that hangs (`readyMs`): then the machine is switched off here. */
+export const SWITCH_OFF_MS = 30_000;
 const SECTOR = 512;
 const MANIFEST_MAX_BYTES = 64 * 1024;
 /** Process limits and the disk-ready status were added in image version 3. */
@@ -357,7 +361,7 @@ export function commandImage(command: string, timeoutSecs: number, format: boole
   const body = Buffer.from(command, "utf8");
   if (body.length === 0) throw new RangeError("the command is empty");
   if (body.length > MAX_COMMAND_BYTES) throw new RangeError("the command is too long");
-  if (!Number.isSafeInteger(timeoutSecs) || timeoutSecs < 1 || timeoutSecs > MAX_COMMAND_SECS) {
+  if (!Number.isSafeInteger(timeoutSecs) || timeoutSecs < 1 || timeoutSecs > MAX_SESSION_SECS) {
     throw new RangeError("the time limit is out of range");
   }
   if (seed.length !== 64) throw new RangeError("the random numbers are not 64 bytes");
@@ -453,7 +457,9 @@ export function qemuArgs(paths: {
   const drive = (id: string, file: string, readOnly: boolean): string =>
     `id=${id},file=${optionValue(file)},format=raw,if=none${readOnly ? ",readonly=on" : ",cache=unsafe"}`;
   return [
-    "-M", "microvm,accel=kvm,rtc=on,pit=off,pic=off,isa-serial=on",
+    // The kernel's own interrupt controller, for every disk. By default this machine type has one of QEMU's: that one
+    // answers the guest without its lock, so it now and then forgets a disk's interrupt, and the machine sleeps for good.
+    "-M", "microvm,accel=kvm,kernel-irqchip=on,ioapic2=off,rtc=on,pit=off,pic=off,isa-serial=on",
     "-cpu", "host",
     "-smp", String(limits.cpus),
     "-m", String(limits.memoryMb),
@@ -890,11 +896,17 @@ async function runMachine(room: Room, argv: readonly string[], started: number, 
     child.stderr!.on("data", (chunk: Buffer) => {
       diagnostics = (diagnostics + chunk.toString("utf8")).slice(-4096);
     });
+    let switchOff: NodeJS.Timeout | undefined;
     (child.stdio[3] as NodeJS.ReadableStream).on("data", (chunk: Buffer) => {
       if (status.length < 256) status += chunk.toString("utf8");
+      if (switchOff !== undefined || !LAST_WORD.test(status)) return;
+      // The command has ended within its time, whatever the machine does now.
+      clearTimeout(timer);
+      switchOff = setTimeout(kill, SWITCH_OFF_MS);
     });
     const finish = (launchError: string | null): void => {
       clearTimeout(timer);
+      clearTimeout(switchOff);
       clearTimeout(readyTimer);
       clearImmediate(look);
       signal?.removeEventListener("abort", onStop);

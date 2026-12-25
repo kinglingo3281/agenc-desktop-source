@@ -254,6 +254,27 @@ it("counts a long delivery as read only from its first part to its last, before 
   expect(asks.at(-1)).toMatchObject({ kind: "pay" });
 });
 
+it("shows every word of a delivery with many emoji before the bot may pay alone", async () => {
+  // An emoji is one sign and takes two units or more. Parts were cut by signs and shortened by units, so the end of each was missing.
+  const posts = Array.from({ length: 400 }, (_, i) => `Post ${i + 1}: \u{1F950}\u{1F35E}\u{2615}\u{FE0F}\u{1F469}\u{200D}\u{1F373} fresh bread, code BREAD${i + 1}.`), text = posts.join("\n");
+  // One more letter in front each time, so that the end of a part falls on every place of a sign.
+  for (let shift = 0; shift < 12; shift++) {
+    const sent = "x".repeat(shift) + text, hash = createHash("sha256").update(sent).digest("hex");
+    const { desk: d } = desk(async (_, method) => method === "jobs.get" ? { job: job("delivered", END) }
+      : method === "jobs.delivery" ? { result: { verified: true, text: sent, files: [], hash, textTruncated: false } } : method === "jobs.reviewRecord" ? { quote: null } : { jobs: [] });
+    const part = async (at: number) => ((await d.read("order-1", at, CALL)) as { data?: Record<string, unknown> }).data!.delivery as { text: string; parts: number; cut?: string[] };
+    const parts = [await part(1)];
+    while (parts.length < parts[0]!.parts) parts.push(await part(parts.length + 1));
+    expect(parts.length).toBeGreaterThan(1);
+    for (const one of parts) { expect(one.cut).toBeUndefined(); expect(one.text.length).toBeLessThanOrEqual(12_000); }
+    // A space or a line end where one part ends and the next begins is not shown. Every sign is.
+    const bare = (words: string) => words.replace(/\s/g, "");
+    expect(bare(parts.map(one => one.text).join(""))).toBe(bare(sent));
+    d.ctx = { ...d.ctx, limits: async () => ({ state: "on", limits: { buy: { payAlone: true } } }) as never };
+    expect(await d.pay("order-1", "")).toMatchObject({ ok: true, data: { state: "asked" } });
+  }
+});
+
 it("orders nothing new while the wallet still looks for orders its records do not know", async () => {
   let state = "looking";
   const sent: string[] = [];

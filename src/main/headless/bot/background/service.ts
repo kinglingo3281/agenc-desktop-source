@@ -33,6 +33,7 @@ export function connectionInfo(paths: BotPaths): { own: boolean; host: string } 
  * offer only while the bot says that it waits (sell/shop.ts).
  */
 export function startLine(paths: BotPaths, network: BotConfig["network"], hand = [process.execPath, programFile(), "hand"]) {
+  const own = ownConnection(paths), agenc = () => agencConnectionUrl(installId(paths));
   return {
     earn: {
       attended: true,
@@ -48,7 +49,9 @@ export function startLine(paths: BotPaths, network: BotConfig["network"], hand =
       // A Grok computer gives every name an inner address. AgenC's own hosts are then known by their certificate.
       hosted: { ...MARKET_DELIVERY_STORE, innerContentHosts: true },
       usdcLookupTable: { network, address: tokenTable.address },
-      rpcUrl: ownConnection(paths) ?? agencConnectionUrl(installId(paths)),
+      rpcUrl: own ?? agenc(),
+      // It steps in while the owner's own one is away. While AgenC's is away, the wallet service goes on over Solana's public one by itself.
+      ...(own !== null && { standInUrl: agenc() }),
     }),
   };
 }

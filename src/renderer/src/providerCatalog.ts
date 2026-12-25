@@ -9,6 +9,12 @@
 import { ownValue } from "../../shared/ownValue.js";
 
 import {
+  ABLITERATION_API_BASE_URL,
+  ABLITERATION_API_KEY_ENV,
+  ABLITERATION_PROVIDER_ID,
+  ABLITERATION_PROVIDER_NAME,
+} from "../../shared/abliterationProvider.js";
+import {
   CEREBRAS_API_BASE_URL,
   CEREBRAS_API_KEY_ENV,
   CEREBRAS_PROVIDER_ID,
@@ -37,6 +43,12 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_NAME,
 } from "../../shared/qwenProvider.js";
 import {
+  VENICE_API_BASE_URL,
+  VENICE_API_KEY_ENV,
+  VENICE_PROVIDER_ID,
+  VENICE_PROVIDER_NAME,
+} from "../../shared/veniceProvider.js";
+import {
   ZAI_API_BASE_URL,
   ZAI_API_KEY_ENV,
   ZAI_CODING_PLAN_API_BASE_URL,
@@ -47,7 +59,7 @@ import {
   ZAI_PROVIDER_NAME,
 } from "../../shared/zaiProvider.js";
 
-export type ProviderKind = "cloud" | "local" | "preset";
+export type ProviderKind = "cloud" | "local";
 
 export interface ProviderMeta {
   /** The daemon's provider id, as `providers --json` reports it. */
@@ -70,12 +82,6 @@ export interface ProviderMeta {
   readonly listModelsUrl?: string;
   /** The provider's primary api-key env var (core's naming). */
   readonly envVar?: string;
-  /**
-   * A curated OpenAI-compatible cloud without its own daemon slug: it
-   * rides the `openai-compatible` provider slot with this base URL.
-   * One preset can be active at a time — the slot is single.
-   */
-  readonly presetBaseUrl?: string;
   /** A plain line on the card's API key row, when the key is the only way in. */
   readonly keyOnlyNote?: string;
 }
@@ -97,6 +103,8 @@ export type DataRetentionKind =
   | "account"
   /** No zero-data-retention option is offered. */
   | "none"
+  /** It depends on the model: some keep nothing, others run on hosts that may keep data. */
+  | "model"
   /** Runs on this machine or a server the user picked; nothing leaves by itself. */
   | "local";
 
@@ -167,10 +175,6 @@ const PROVIDER_DATA_RETENTION: Readonly<Record<string, DataRetentionMeta>> = {
     kind: "none",
     note: "NVIDIA publishes no zero-data-retention control for the hosted NIM API.",
   },
-  "amazon-bedrock": {
-    kind: "account",
-    note: "Bedrock does not store prompts or completions by default; retention follows your AWS account settings.",
-  },
   cerebras: {
     kind: "always",
     note: "Cerebras does not retain prompt content, API requests or responses.",
@@ -182,7 +186,18 @@ const PROVIDER_DATA_RETENTION: Readonly<Record<string, DataRetentionMeta>> = {
   zai: { kind: "none", note: "Z.AI publishes no zero-data-retention control for its API." },
   "zai-coding-plan": { kind: "none", note: "Z.AI publishes no zero-data-retention control for its API." },
   meta: { kind: "none", note: "AgenC does not configure zero data retention for Meta Model API." },
-  venice: { kind: "none", note: "Venice publishes no zero-data-retention control for its API." },
+  // Core's retention table (llm/registry/provider-retention.ts): per-model
+  // for Venice, no retention for abliteration.ai.
+  [VENICE_PROVIDER_ID]: {
+    kind: "model",
+    note: "Venice keeps nothing for its private models. Anonymized models run on third-party hosts.",
+    url: "https://docs.venice.ai/overview/privacy",
+  },
+  [ABLITERATION_PROVIDER_ID]: {
+    kind: "always",
+    note: "abliteration.ai processes prompts in memory and never stores them.",
+    url: "https://abliteration.ai/data-handling",
+  },
   ollama: { kind: "local", note: "Runs on this machine. Nothing leaves it unless the server you point at is remote." },
   lmstudio: { kind: "local", note: "Runs on this machine. Nothing leaves it unless the server you point at is remote." },
   "openai-compatible": { kind: "local", note: "Retention is whatever the endpoint you configured does." },
@@ -343,12 +358,6 @@ export const PROVIDER_CATALOG: readonly ProviderMeta[] = [
     kind: "cloud",
   },
   {
-    id: "amazon-bedrock",
-    name: "Amazon Bedrock",
-    blurb: "Bedrock models with your AWS credentials.",
-    kind: "cloud",
-  },
-  {
     id: ZAI_PROVIDER_ID,
     listModelsUrl: ZAI_API_BASE_URL,
     envVar: ZAI_API_KEY_ENV,
@@ -376,13 +385,22 @@ export const PROVIDER_CATALOG: readonly ProviderMeta[] = [
     envVar: KIMI_API_KEY_ENV,
   },
   {
-    id: "venice",
-    name: "Venice AI",
-    blurb: "Private inference over Venice's OpenAI-compatible API.",
-    kind: "preset",
-    presetBaseUrl: "https://api.venice.ai/api/v1",
-    listModelsUrl: "https://api.venice.ai/api/v1",
-    envVar: "OPENAI_COMPATIBLE_API_KEY",
+    id: VENICE_PROVIDER_ID,
+    name: VENICE_PROVIDER_NAME,
+    blurb: "Private models with your Venice API key.",
+    kind: "cloud",
+    featured: true,
+    listModelsUrl: VENICE_API_BASE_URL,
+    envVar: VENICE_API_KEY_ENV,
+  },
+  {
+    id: ABLITERATION_PROVIDER_ID,
+    name: ABLITERATION_PROVIDER_NAME,
+    blurb: "Unrestricted models with your abliteration.ai API key.",
+    kind: "cloud",
+    featured: true,
+    listModelsUrl: ABLITERATION_API_BASE_URL,
+    envVar: ABLITERATION_API_KEY_ENV,
   },
   {
     id: "ollama",

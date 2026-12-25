@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
+import { coreModels } from "./helpers/core-model-list.js";
 
 import { PROVIDER_SECRET_ENV_NAMES } from "../src/main/providerEnvOverrides.js";
 import { resolveProviderModelDiscoveryTarget } from "../src/main/provider-model-discovery-policy.js";
@@ -74,8 +75,9 @@ describe("Cerebras provider", () => {
 
   it("mirrors the public model capabilities without overstating them", () => {
     const models = modelsForProvider(CEREBRAS_PROVIDER_ID);
+    expect(models.map((entry) => entry.model).sort()).toEqual(coreModels(CEREBRAS_PROVIDER_ID));
     expect(models.map((entry) => entry.model)).toEqual(
-      CEREBRAS_CHAT_MODELS.map((entry) => entry.model),
+      expect.arrayContaining(CEREBRAS_CHAT_MODELS.map((entry) => entry.model)),
     );
     expect(models[0]?.model).toBe(CEREBRAS_DEFAULT_MODEL);
     expect(CEREBRAS_CHAT_MODELS).toMatchObject([

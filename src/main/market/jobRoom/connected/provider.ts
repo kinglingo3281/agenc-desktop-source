@@ -1,15 +1,22 @@
+import { startingModels, type PaidModel, type PaidModelChoice } from "../../../../shared/paidModels.js";
 import { monotonicMs, deadlineSignal } from "../claimClock.js";
 import { jobBearerFilter } from "./bearer.js";
+import { LARGE_SLOT, MODEL_SLOT } from "./channel.js";
+import { messagesModel, ModelFailure, PromptTooLong, type Block, type Message, type MessagesRoute, type ProxyLimits, type Question } from "./messages.js";
 import { providerFetch } from "./upstream.js";
 
+/** The name that the Claude Code in the room's image asks for. The host takes it and sends the model that the seller chose. */
 export const MODEL = "claude-haiku-4-5-20251001";
 export const PLACEHOLDER = "room-placeholder";
 const API = "https://api.anthropic.com/v1/messages";
+/** The longest request that the gateway of a room passes on: up to image version 5, and from version 6 on, where the host names it. */
 const LIMIT = 512 * 1024;
-// The pinned native CLI's first request adds 17.2 KiB of system and message context.
-// The wallet prices this bound. Over it, keep the approved task and room tools.
-export const FIRST_ROOM_OVERHEAD = 18 * 1024;
-const TOKEN_LIMIT = 1_000_000;
+export const LARGE_REQUEST = 6 * 1024 * 1024;
+/** What one more turn can add to a request: an answer and the output of a few commands, 30,000 characters each. */
+const NEXT_TURN = 128 * 1024;
+/** The longest text of a job that a room up to version 5 can work on. */
+export const SMALL_ROOM_TEXT = LIMIT - NEXT_TURN - 32 * 1024;
+const ROOM_WORDS = "Use Bash inside the job room. Put delivery files in /work/outbox.";
 const bashTool = {
   name: "Bash",
   description: "Run one foreground shell command in the job room.",
@@ -57,10 +64,10 @@ function block(v: unknown, history = false): boolean {
     (typeof v.content === "string" || (Array.isArray(v.content) && v.content.every((b) => block(b))))
   );
 }
-function messageBody(v: unknown): v is Record<string, unknown> & { max_tokens: number } {
+function messageBody(v: unknown, named: readonly string[]): v is Record<string, unknown> & { messages: { role: Message["role"]; content: unknown }[] } {
   if (
     !record(v) ||
-    v.model !== MODEL ||
+    !named.includes(v.model as string) ||
     !integer(v.max_tokens) ||
     !v.max_tokens ||
     !keys(v, [
@@ -86,9 +93,10 @@ function messageBody(v: unknown): v is Record<string, unknown> & { max_tokens: n
       (m) =>
         record(m) &&
         keys(m, ["role", "content"]) &&
-        ["assistant", "user"].includes(m.role as string) &&
+        // For a newer model Claude Code puts its own reminders into system messages between the others.
+        ["assistant", "user", "system"].includes(m.role as string) &&
         (typeof m.content === "string" ||
-          (Array.isArray(m.content) && m.content.every((b) => block(b, true)))),
+          (Array.isArray(m.content) && m.content.every((b) => block(b, m.role !== "system")))),
     )
   )
     return false;
@@ -147,7 +155,7 @@ export async function readReply(r: Response, maxBytes = LIMIT): Promise<Record<s
   }
 }
 
-function streamMessage(message: Record<string, unknown>, blocks: Record<string, unknown>[], reflects: (fields:object, providerFields?:object)=>boolean): string {
+function streamMessage(message: Record<string, unknown>, blocks: readonly Block[], reflects: (fields:object, providerFields?:object)=>boolean): string {
   const frames: string[] = [];
   const visible: object[] = [];
   const add = (type: string, data: Record<string, unknown>) => {
@@ -186,182 +194,148 @@ function streamMessage(message: Record<string, unknown>, blocks: Record<string, 
   return frames.join("");
 }
 
-function postClaude(path: string, token: string, body: string, signal: AbortSignal, send: typeof fetch) {
-  return send(API + path, {
-    method: "POST",
-    redirect: "error",
-    signal,
-    credentials: "omit",
-    headers: {
-      authorization: "Bearer " + token,
-      "anthropic-version": "2023-06-01",
-      "anthropic-beta": "oauth-2025-04-20",
-      "content-type": "application/json",
-    },
-    body,
-  });
-}
+/**
+ * Claude's own Messages route with the seller's Claude Code login. Claude Code 2.1.328 puts its own name into every request
+ * with a login, token counts too, for each model but the Haikus. Haiku 4.5 is asked as it always was here.
+ */
+const claudeRoute = (token: string, choice: PaidModelChoice): MessagesRoute => ({
+  agent: "claude-code", choice, name: "Claude", url: API, counts: true,
+  headers: { authorization: "Bearer " + token, "anthropic-version": "2023-06-01",
+    "anthropic-beta": (choice.model.id === MODEL ? "" : "claude-code-20250219,") + "oauth-2025-04-20" },
+});
 
-/** Check the job's bearer and model with one free token count. Never send the job or request a completion. */
-export async function checkClaudeLogin(token: string, signal: AbortSignal, send = providerFetch): Promise<"ok" | "refused" | "unverified"> {
+/**
+ * Check the job's bearer and the chosen model with one free token count. Never send the job or request a completion.
+ * `no-model`: the login works, and this model is not for it.
+ */
+export async function checkClaudeLogin(token: string, signal: AbortSignal, send = providerFetch, choice: PaidModelChoice = startingModels["claude-code"]): Promise<"ok" | "refused" | "unverified" | "no-model"> {
   const cutoff = deadlineSignal(monotonicMs() + 5000, signal);
+  const count = async (model: string): Promise<number> => {
+    cutoff.throwIfAborted();
+    const response = await send(API + "/count_tokens", { method: "POST", redirect: "error", signal: cutoff, credentials: "omit",
+      headers: { "content-type": "application/json", ...claudeRoute(token, choice).headers }, body: JSON.stringify({ model, messages: [{ role: "user", content: "Ready." }] }) });
+    if (!response.ok) await response.body?.cancel();
+    else if (!integer((await readReply(response, 8192)).input_tokens)) return 0;
+    cutoff.throwIfAborted();
+    return response.status;
+  };
   try {
-    cutoff.throwIfAborted();
-    const body = JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "Ready." }] });
-    const response = await postClaude("/count_tokens", token, body, cutoff, send);
-    if (!response.ok) {
-      await response.body?.cancel();
-      cutoff.throwIfAborted();
-      return response.status === 401 || response.status === 403 ? "refused" : "unverified";
-    }
-    const count = await readReply(response, 8192);
-    cutoff.throwIfAborted();
-    if (integer(count.input_tokens)) return "ok";
+    const status = await count(choice.model.id);
+    if (status === 200) return "ok";
+    // The provider answers 404, 403 or 400 for a model that an account does not have. The model every login has tells it from a login that no longer works.
+    if ([400, 403, 404].includes(status) && choice.model.id !== MODEL && await count(MODEL) === 200) return "no-model";
+    return status === 401 || status === 403 ? "refused" : "unverified";
   } catch { /* Only the outcome leaves this check. */ }
   return "unverified";
 }
 
-// Keep twentieths of a microdollar so all token rates are exact.
-const UNITS_PER_DOLLAR = 20_000_000;
+/** In the provider's words, because Claude Code shortens its history when it reads them. */
+const tooLong = (error: PromptTooLong): RoomReply =>
+  ({ status: 400, body: JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: error.message } }), type: "application/json" });
+
+/** The blocks of a message without the room's marks for the cache, and without empty text, which the provider refuses. */
+const blocks = (content: unknown): Block[] => (typeof content === "string" ? [{ type: "text", text: content }] : content as Block[])
+  .map(({ cache_control: _mark, ...b }): Block => ({ ...b, type: b.type, ...(Array.isArray(b.content) && { content: blocks(b.content) }) }))
+  .filter(b => b.type !== "text" || b.text !== "");
+
+/** Claude Code tells the model its name as the image knows it. The model that answers is told its own. */
+function named(messages: readonly Message[], model: PaidModel, prompt: string | undefined): readonly Message[] {
+  if (model.id === MODEL) return messages;
+  const text = (words: string): string => words
+    .replace(/named Haiku 4\.5\. The exact model ID is claude-haiku-4-5-20251001\.(?: Assistant knowledge cutoff is [^.<]{1,40}\.)?/, `named ${model.name}. The exact model ID is ${model.id}.`)
+    .replaceAll("Claude Haiku 4.5", model.name);
+  return messages.map(m => m.role !== "user" ? m : { ...m, content: m.content.map(b =>
+    typeof b.text === "string" && b.text.startsWith("<system-reminder>") && b.text !== prompt ? { ...b, text: text(b.text) } : b) });
+}
+
 export function createProviderProxy(
   token: string,
   payCents: number,
   signal: AbortSignal,
   send = providerFetch,
-  limits: { firstPrompt?: string; deadline?: number; now?: () => number; current?: () => boolean; meter?: { reflection?: import("./bearer.js").ReflectionLedger; tokens: number; calls: number; record(tokens: number, calls: number): void }; recordUsage?: (costUsd: number | null) => void; onLoginRefused?: () => void } = {},
+  limits: ProxyLimits & { readonly firstPrompt?: string; /** The room's image takes long requests and answers, and names the chosen model. */ readonly large?: boolean; readonly log?: (line: string) => void } = {},
 ) {
-  let spent = 0,
-    tokens = limits.meter?.tokens ?? 0,
-    calls = limits.meter?.calls ?? 0,
-    busy = false,
-    failed = false;
-  let loginRefused = false;
-  const reflectsBearer = jobBearerFilter(token, limits.meter?.reflection);
-  const budget = payCents * (UNITS_PER_DOLLAR / 100);
-  const now = limits.now ?? monotonicMs;
-  const cutoff = limits.deadline === undefined ? signal : deadlineSignal(limits.deadline, signal, now);
-  const expired = () => cutoff.aborted || limits.current?.() === false || now() >= (limits.deadline ?? Infinity);
-  const post = async (path: string, data: object) => {
-    const body = JSON.stringify(data);
-    if (expired() || Buffer.byteLength(body) > LIMIT) throw new Error();
-    if (path === "") {
-      // If the provider accepts this call but returns no usage, keep the entire balance held.
-      limits.meter?.record(TOKEN_LIMIT, calls);
-      limits.recordUsage?.(null);
-      if (expired()) {
-        limits.meter?.record(tokens, calls);
-        limits.recordUsage?.(spent / UNITS_PER_DOLLAR);
-        throw new Error();
-      }
-    }
-    const response = await postClaude(path, token, body, cutoff, send);
-    if (response.status === 401 || response.status === 403) {
-      loginRefused = true;
-      limits.onLoginRefused?.();
-    }
-    if (expired()) throw new Error();
-    return readReply(response);
-  };
+  const choice = limits.choice ?? startingModels["claude-code"];
+  const longest = limits.large ? LARGE_REQUEST : LIMIT, slot = limits.large ? LARGE_SLOT : MODEL_SLOT;
+  const claude = messagesModel(claudeRoute(token, choice), payCents, signal, send,
+    { ...limits, refusesLogin: async () => await checkClaudeLogin(token, signal, send, choice) === "refused" });
+  // A streamed answer is looked at twice: as a message, and as its events.
+  const reflectsBearer = jobBearerFilter(token, limits.meter?.reflection, 128);
+  let busy = false,
+    failed = false,
+    shortened = false,
+    answers = 0;
+  let problem: string | null = null;
   return {
-    loginRefused: () => loginRefused,
-    costUsd: () => spent / UNITS_PER_DOLLAR,
-    finished: () => calls > (limits.meter?.calls ?? 0) && !failed && !busy && !expired(),
+    loginRefused: claude.loginRefused,
+    costUsd: claude.costUsd,
+    finished: () => claude.answered() && !failed && !busy && claude.live(),
+    /** Why no answer came, for the job's failure line. */
+    problem: () => problem ?? (claude.declined() ? "Claude declined this job" : null),
     async request(v: unknown): Promise<RoomReply> {
-      if (failed || expired() || busy || calls >= 64 || !integer(payCents) || spent >= budget || tokens >= TOKEN_LIMIT)
-        return refused(403);
+      if (failed || busy || !claude.live() || !claude.funded()) return refused(403);
       if (
         !record(v) ||
         v.method !== "POST" ||
         v.host !== "127.0.0.1:18321" ||
         (v.path !== "/v1/messages" && v.path !== "/v1/messages?beta=true") ||
         v.authorization !== "Bearer " + PLACEHOLDER ||
-        !messageBody(v.body) ||
-        Buffer.byteLength(JSON.stringify(v.body)) > LIMIT
+        !messageBody(v.body, limits.large ? [choice.model.id] : [MODEL])
       )
         return refused(403);
-      const body = v.body;
-      let data = {
-        model: MODEL,
-        messages: body.messages,
-        ...(body.system !== undefined && { system: body.system }),
-        ...(Array.isArray(body.tools) && body.tools.length > 0 && { tools: [bashTool] }),
-      };
-      if (limits.firstPrompt !== undefined && calls === (limits.meter?.calls ?? 0) &&
-          Buffer.byteLength(JSON.stringify(data)) > FIRST_ROOM_OVERHEAD + Buffer.byteLength(JSON.stringify(limits.firstPrompt))) {
-        data = {model:MODEL,system:"Use Bash inside the job room. Put delivery files in /work/outbox.",
-          messages:[{role:"user",content:limits.firstPrompt}], tools:[bashTool]};
+      const body = v.body, bytes = Buffer.byteLength(JSON.stringify(body));
+      if (bytes > longest) return refused(403);
+      if (!limits.large) {
+        // The gateway of this room stops a longer request before it comes here, and the job with it. Told in time that it
+        // is too long, Claude Code asks for a summary, with nearly all of its history once more, and goes on from that.
+        const near = bytes > LIMIT - NEXT_TURN && body.messages.length > 1;
+        if (near && !shortened) {
+          shortened = true;
+          limits.log?.("Claude Code's history was shortened: the room on this computer carries 512 KB at once");
+          return tooLong(new PromptTooLong(Math.ceil(bytes / 3), Math.floor((LIMIT - NEXT_TURN) / 3)));
+        }
+        if (!near) shortened = false;
       }
       busy = true;
-      calls++;
       try {
-        limits.meter?.record(tokens, calls);
-        const count = (await post("/count_tokens", data)).input_tokens;
-        if (!integer(count)) throw new Error();
-        // Reserve at least one token per serialized byte and leave room for provider bookkeeping.
-        const input = Math.max(Math.ceil(count * 1.1), Buffer.byteLength(JSON.stringify(data))) + 64;
-        const max = Math.min(
-          body.max_tokens,
-          8192,
-          TOKEN_LIMIT - tokens - input,
-          Math.floor((budget - spent - 40 * input) / 100),
-        );
-        if (max < 1 || expired()) throw new Error();
-        const answer = await post("", { ...data, max_tokens: max, stream: false });
-        const u = answer.usage;
-        if (!record(u) || !integer(u.input_tokens) || !integer(u.output_tokens)) throw new Error();
-        const cache = u.cache_creation_input_tokens ?? 0,
-          hits = u.cache_read_input_tokens ?? 0;
-        if (!integer(cache) || !integer(hits)) throw new Error();
-        const writes = u.cache_creation;
-        if (writes != null && !record(writes)) throw new Error();
-        const short = writes?.ephemeral_5m_input_tokens ?? 0;
-        const long = writes?.ephemeral_1h_input_tokens ?? 0;
-        if (!integer(short) || !integer(long) || short + long !== cache) throw new Error();
-        spent += 20 * u.input_tokens + 100 * u.output_tokens + 25 * short + 40 * long + 2 * hits;
-        limits.recordUsage?.(spent / UNITS_PER_DOLLAR);
-        tokens += u.input_tokens + u.output_tokens + cache + hits;
-        limits.meter?.record(tokens, calls);
-        if (
-          spent > budget ||
-          tokens > TOKEN_LIMIT ||
-          expired() ||
-          !["end_turn", "tool_use", "stop_sequence"].includes(String(answer.stop_reason)) ||
-          !Array.isArray(answer.content) ||
-          !answer.content.length ||
-          !answer.content.every(
-            (b) =>
-              record(b) &&
-              ((b.type === "text" && typeof b.text === "string") ||
-                (b.type === "tool_use" && b.name === "Bash" && typeof b.id === "string" && record(b.input))),
-          )
-        )
-          throw new Error();
+        const question: Question = {
+          ...(body.system !== undefined && { system: blocks(body.system) }),
+          ...(Array.isArray(body.tools) && body.tools.length > 0 && { tools: [bashTool] }),
+          messages: named(body.messages.map(m => ({ role: m.role, content: blocks(m.content) })), choice.model, limits.firstPrompt),
+        };
+        // The wallet priced the first call with `roomBytes`. If a job pays for no more and Claude Code's own words are longer,
+        // the job's text and the room's tool go out with the lines that name the program.
+        const lean: Question | undefined = limits.firstPrompt === undefined ? undefined : {
+          system: [...(question.system ?? []).filter(b => String(b.text).length <= 256), { type: "text", text: ROOM_WORDS }],
+          tools: [bashTool],
+          messages: [{ role: "user", content: [{ type: "text", text: limits.firstPrompt }] }],
+        };
+        const answer = await claude.ask(question, lean);
         // Only the fields the agent consumes cross the room boundary.
         const bashFields = new Set(["command","description","timeout","run_in_background","dangerouslyDisableSandbox"]);
-        if (answer.content.some(b => b.type === "tool_use" && Object.keys(b.input).some(k => !bashFields.has(k))))
-          throw new Error();
-        const blocks = answer.content.map((b) =>
-          b.type === "text"
-            ? { type: "text", text: b.text }
-            : { type: "tool_use", id: b.id, name: "Bash", input: b.input },
-        );
+        if (answer.content.some(b => b.type === "tool_use" && (b.name !== "Bash" || Object.keys(b.input as object).some(k => !bashFields.has(k)))))
+          throw new ModelFailure("Claude called a tool that the job room does not have");
         const message = {
-          id: "msg_room_" + calls,
+          id: "msg_room_" + ++answers,
           type: "message",
           role: "assistant",
-          model: MODEL,
-          content: blocks,
-          stop_reason: answer.stop_reason,
+          model: body.model,
+          content: answer.content,
+          stop_reason: answer.stop,
           stop_sequence: null,
-          usage: { input_tokens: u.input_tokens, output_tokens: u.output_tokens },
+          usage: { input_tokens: answer.input, output_tokens: answer.output },
         };
         const json = JSON.stringify(message);
-        if (Buffer.byteLength(json) > LIMIT || json.includes(token) || reflectsBearer(message, [u.input_tokens, u.output_tokens, ...blocks.map(b => b.type === "text" ? b.text : [b.id, ...Object.values(b.input ?? {})])])) throw new Error();
-        return body.stream === true
-          ? { status: 200, body: streamMessage(message, blocks, reflectsBearer), type: "text/event-stream" }
+        if (json.includes(token) || reflectsBearer(message, [answer.input, answer.output, ...answer.content.map(b => b.type === "text" ? b.text : [b.id, ...Object.values(b.input ?? {})])])) throw new Error();
+        const reply: RoomReply = body.stream === true
+          ? { status: 200, body: streamMessage(message, answer.content, reflectsBearer), type: "text/event-stream" }
           : { status: 200, body: json, type: "application/json" };
-      } catch {
+        if (Buffer.byteLength(JSON.stringify(reply)) > slot) throw new ModelFailure("the answer is longer than the job room takes at once");
+        return reply;
+      } catch (error) {
+        if (error instanceof PromptTooLong) return tooLong(error);
         failed = true;
+        if (error instanceof ModelFailure) problem = error.why;
         return refused(502);
       } finally {
         busy = false;

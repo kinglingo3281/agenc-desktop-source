@@ -19,13 +19,12 @@ import { loadRoomAssets, readyRoomHost } from "../room.js";
 import { runJob, type JobOptions } from "../job.js";
 import { runRoomAgent } from "../connected/run.js";
 import { acpPins, dshPins } from "./images.js";
-import { vertexModelUrl } from "./businessGrant.js";
+import { startingModels } from "../../../../shared/paidModels.js";
+import { providerApi } from "./providerApi.js";
 import { acpFirstCallPrices, acpProfiles, isGoogleAgent, object } from "./profiles.js";
 
-// The local model accepts no more than 32,768 input tokens. This cap belongs only to the stand-in.
-vi.mock("./googleLimits.js", async (original) => ({...(await original<typeof import("./googleLimits.js")>()), googleLimits:{input:32768,output:65536}}));
 const transport = vi.hoisted(() => ({ send: vi.fn<typeof fetch>(), trace: [] as unknown[], id: "", permissionMs: 0, forbidden: "", methods: [] as string[] }));
-vi.mock("../connected/upstream.js", () => ({ providerFetch: transport.send }));
+vi.mock("../connected/upstream.js", async original => ({ ...await original<object>(), providerFetch: transport.send }));
 vi.mock("../connected/channel.js", async (original) => {
   const base = await original<typeof import("../connected/channel.js")>();
   return {
@@ -146,7 +145,6 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
       const root = await mkdtemp(join(tmpdir(), "native-acp-"));
       const token = standinKey();
       const answer = "Welcome to the neighbourhood, new friend!";
-      const profile = acpProfiles[id];
       const minimum = Math.ceil(acpFirstCallPrices[id].baseTicks / 100_000_000);
       const business = id === "antigravity-business";
       const grant = business
@@ -155,7 +153,7 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
             JSON.stringify({ project: "fake-test-project", access: token, expires: Date.now() + 300000 }),
           ).toString("base64url")
         : token;
-      const url = business ? vertexModelUrl("fake-test-project") + ":generateContent" : profile.url;
+      const url = providerApi(id, startingModels[id], { project: "fake-test-project" })!.url;
       transport.id = id;
       transport.forbidden = id === "dsh" ? token : "";
       transport.methods.length = 0;
@@ -176,10 +174,12 @@ for (const id of Object.keys(acpProfiles) as AcpRoomAgent[]) {
         return Response.json(
           google
             ? {
+                modelVersion: startingModels[id].model.id,
                 candidates: [{ finishReason: "STOP", content: { role: "model", parts: [{ text: answer }] } }],
                 usageMetadata: { promptTokenCount: promptBytes, candidatesTokenCount: 10, totalTokenCount: promptBytes + 10 },
               }
             : {
+                model: startingModels[id].model.id,
                 choices: [{ finish_reason: "stop", message: { role: "assistant", content: answer } }],
                 usage: {
                   prompt_tokens: 150,
@@ -296,11 +296,11 @@ for (const { id, stop } of commandCases) {
       transport.trace.length = 0;
       transport.send.mockImplementation(async (url, init) => {
         const body = JSON.parse(String(init?.body));
-        expect(String(url)).toBe(profile.url);
+        expect(String(url)).toBe(providerApi(id, startingModels[id])!.url);
         if (id === "dsh") {
           expect(new Headers(init?.headers).get("authorization") === "Bearer " + token).toBe(true);
           expect(body.tools?.map((t: { function: { name: string } }) => t.function.name)).toEqual([profile.tool]);
-          expect(body.model).toBe(profile.model);
+          expect(body.model).toBe(startingModels.dsh.model.id);
         }
         if (id === "antigravity") {
           const promptBytes = Buffer.byteLength(String(init?.body));
@@ -320,6 +320,7 @@ for (const { id, stop } of commandCases) {
               }
             : { text: answer };
           return Response.json({
+            modelVersion: startingModels[id].model.id,
             candidates: [{ finishReason: "STOP", content: { role: "model", parts: [part] } }],
             usageMetadata: { promptTokenCount: promptBytes, candidatesTokenCount: 10, totalTokenCount: promptBytes + 10 },
           });
@@ -349,6 +350,7 @@ for (const { id, stop } of commandCases) {
             : { role: "assistant", content: answer };
         proposed ||= !!message.tool_calls;
         return Response.json({
+          model: startingModels[id].model.id,
           choices: [{ finish_reason: message.tool_calls ? "tool_calls" : "stop", message }],
           usage: { prompt_tokens: 150, completion_tokens: 10, total_tokens: 160, cost_in_usd_ticks: 3600000 },
         });

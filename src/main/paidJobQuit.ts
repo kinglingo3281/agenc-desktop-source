@@ -3,8 +3,8 @@
  * in Core's daemon, which quitting shuts down, and a wallet this app runs as
  * its child ends with the app. So quitting closes the windows at once, then
  * waits until Market has stopped taking new jobs and no agent has one left
- * (`MarketHost.finishPaidJobs`, foreground or background wallet, 30 minutes
- * at most), says so in one notification when there is something to wait for,
+ * (`MarketHost.finishPaidJobs`, foreground or background wallet, a quarter of
+ * an hour more than the longest job at most), says so in one notification when there is something to wait for,
  * and only then tears down (`tearDown`, which stops Core's daemon). Opening
  * the app again, from anywhere, keeps it open and gives the agents their Earns
  * back (`stayOpen`). When the system itself is ending (shutdown, logout, a

@@ -21,6 +21,8 @@ export interface ProviderBalanceAmount {
   readonly granted?: number;
   readonly cash?: number;
   readonly limit?: number;
+  /** A second balance in one currency: Venice's bundled plan credits, apart from its USD balance. */
+  readonly pool?: "bundled";
 }
 
 export interface ProviderBalanceSnapshot extends ProviderBalanceCapability {
@@ -54,8 +56,8 @@ const entries: Readonly<Record<string, Omit<ProviderBalanceCapability, "provider
   github: { kind: "unavailable", billingUrl: "https://github.com/settings/billing", docsUrl: "https://docs.github.com/en/billing/tutorials/automate-usage-reporting", note: "GitHub billing reports require account context and billing permissions, not just Models access. They are not an inference-key cash balance." },
   minimax: { kind: "unavailable", billingUrl: "https://platform.minimax.io/", docsUrl: "https://platform.minimax.io/docs/guides/quickstart-preparation", note: unavailable },
   "nvidia-nim": { kind: "unavailable", billingUrl: "https://build.nvidia.com/", docsUrl: "https://docs.api.nvidia.com/nim/docs/api-quickstart", note: unavailable },
-  "amazon-bedrock": { kind: "unavailable", billingUrl: "https://console.aws.amazon.com/billing/", docsUrl: "https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-faq.html", note: "AWS costs and budgets are managed through AWS Billing with separate IAM permissions. They are not a prepaid model-key balance." },
-  venice: { kind: "unavailable", billingUrl: "https://venice.ai/", docsUrl: "https://docs.venice.ai/api-reference/endpoint/billing/balance", note: "Venice supports balance queries, but this preset does not have an isolated Venice credential in AgenC. Custom-endpoint keys are not sent to a different server." },
+  venice: { kind: "account_balance", billingUrl: "https://venice.ai/", docsUrl: "https://docs.venice.ai/api-reference/endpoint/api_keys/rate_limits", note: "Balances Venice reports for this API key: USD, DIEM when there is some, and bundled plan credits when the plan has them." },
+  abliteration: { kind: "account_balance", billingUrl: "https://abliteration.ai/", docsUrl: "https://docs.abliteration.ai/api-reference/credits/get-the-credit-balance-for-the-api-keys-organization", note: "Credits left for the organization of this API key, in USD: its total credits less finalized usage." },
   "ollama-cloud": { kind: "unavailable", billingUrl: "https://ollama.com/settings", docsUrl: "https://ollama.com/pricing", note: "View usage and credits in your Ollama account. This connection does not expose a verified balance API." },
   ollama: { kind: "not_applicable", billingUrl: null, docsUrl: null, note: "No provider credit balance applies to the local Ollama connection." },
   lmstudio: { kind: "not_applicable", billingUrl: null, docsUrl: null, note: "No provider credit balance applies to the local LM Studio connection." },

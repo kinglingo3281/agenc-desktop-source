@@ -329,7 +329,9 @@ describe("bridge in external mode", () => {
     server.setMarketHost({ callScope: () => "mainnet", agentConnection: async () => { throw new Error("unexpected wallet use"); } });
     await connections.connect(agent);
     const { client } = await bridgeClient(agent, userData);
+    // A site that does not answer: AgenC's own server is asked at once, and here it does not answer either.
     const read = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(Response.json({ items: [], page: 1, pageSize: 100, total: 0 }));
     const list = () => client.callTool({ name: "market_open_tasks", arguments: {} });
     expect((await list()).isError).toBe(true);
@@ -337,7 +339,7 @@ describe("bridge in external mode", () => {
     expect((await list()).isError).toBeFalsy();
     expect(connections.lastUsedAt(agent)).toBeTypeOf("number");
     expect(connections.lastUsedAt(agent === "codex" ? "claude-code" : "codex")).toBeNull();
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(3);
     expect(walletCalls).toEqual([]);
     expect(places).toEqual([[agent, null]]); // Only the original Connect action opened a wallet connection.
   });

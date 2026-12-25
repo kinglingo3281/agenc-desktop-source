@@ -28,6 +28,16 @@ describe("what became of a chat's worker cards", () => {
     expect(reports[0]!.message).not.toContain("Old price.");
   });
 
+  it("forgets a setup card that another one took the place of", () => {
+    const book = new WorkAnswers(() => 1);
+    book.asked("setup_1", "a", "setup", "Set up Claude Code for paid jobs", null);
+    book.asked("setup_b", "b", "setup", "Set up Claude Code for paid jobs", null);
+    book.asked("setup_2", "a", "setup", "Set up Claude Code for paid jobs", null);
+    book.answered("setup_2", true);
+    expect(book.report("a").map(({ outcome }) => outcome)).toEqual(["approved"]);
+    expect(book.report("b").map(({ outcome }) => outcome)).toEqual(["waiting"]);
+  });
+
   it("says a no, a refused yes and a lapse", () => {
     let now = 1000;
     const book = new WorkAnswers(() => now);

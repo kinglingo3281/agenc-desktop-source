@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { hostName, secret } from "./access.js";
-import { configured, providerEnvOverrides, PROVIDER_ENV_GROUPS, PROVIDER_KEY_SLOTS } from "../providerEnvOverrides.js";
+import { configured, providerEnvOverrides, HIDDEN_KEY_NAMES, PROVIDER_ENV_GROUPS } from "../providerEnvOverrides.js";
 import { modelsForProvider } from "../../renderer/src/modelCatalog.js";
 import { NO_MODEL, type Model } from "../../shared/web.js";
 
@@ -159,7 +159,7 @@ export function lockState(path: string) {
 
 export function providerSecrets(env: NodeJS.ProcessEnv): string[] {
   // Local providers accept placeholders such as "ollama" as configured keys.
-  return [...PROVIDER_KEY_SLOTS].map(name => env[name]?.trim() ?? "").filter(value => value.length >= 16);
+  return [...HIDDEN_KEY_NAMES].map(name => env[name]?.trim() ?? "").filter(value => value.length >= 16);
 }
 
 export function models(env: NodeJS.ProcessEnv): Model[] {

@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { paidAgentStore, paidLoginCurrent, PAID_AGENT_FILE } from "../../paidAgent.js";
+import { CLAIM_TOKENS } from "../modelCall.js";
 import { roomAcpSession } from "./session.js";
 import { verifyAcpLogin } from "./verification.js";
 import { acpProxy } from "./proxy.js";
+import { startingModels } from "../../../../shared/paidModels.js";
 import { acpProfiles, chatPath, gatewayHost } from "./profiles.js";
 
 const fake = "standin-R2-10000001";
@@ -71,7 +73,7 @@ it("checks the selection lease between the invalid control and the seller's requ
   let sellerPosts = 0;
   const send: typeof fetch = async (url, init) => {
     if (String(url).endsWith("/models")) {
-      const id = acpProfiles.opencode.model;
+      const id = startingModels.opencode.model.id;
       return Response.json({ opencode: { models: { [id]: { id } } } });
     }
     if (new Headers(init?.headers).get("authorization") === "Bearer room-verification-invalid") {
@@ -89,11 +91,12 @@ it("checks the selection lease between the invalid control and the seller's requ
   expect(result).toBe("unavailable");
 });
 it.each([
-  ["ENOTFOUND", "getaddrinfo", true],
-  ["ECONNRESET", "read", false],
+  ["ENOTFOUND", "getaddrinfo", 0, 0],
+  // The model may have worked for it: what the call held is spent.
+  ["ECONNRESET", "read", 2_192 + 65_536, 0.4],
 ] as const)(
-  "restores both holds only when the transport proves no request left (%s)",
-  async (code, syscall, restored) => {
+  "counts nothing for a request that never left, and the whole hold for one that may have run (%s)",
+  async (code, syscall, tokens, cost) => {
     const record = vi.fn(),
       usage = vi.fn();
     const send: typeof fetch = async () => {
@@ -112,12 +115,12 @@ it.each([
           host: gatewayHost,
           path: chatPath,
           authorization: "Bearer room-placeholder",
-          body: { model: acpProfiles.grok.model, messages: [{ role: "user", content: "Hi" }] },
+          body: { model: acpProfiles.grok.guest, messages: [{ role: "user", content: "Hi" }] },
         })
       ).status,
     ).toBe(502);
-    expect(record).toHaveBeenLastCalledWith(restored ? 9 : 1000000, 2);
-    expect(usage).toHaveBeenLastCalledWith(restored ? 0 : null);
+    expect(record.mock.calls).toEqual([[9, 2], [CLAIM_TOKENS, 2], [9 + tokens, 2]]);
+    expect(usage.mock.calls).toEqual([[null], [expect.closeTo(cost, 2)]]);
   },
 );
 
@@ -133,17 +136,38 @@ it("distinguishes a missing xAI entitlement from a temporary lookup failure", as
     "unavailable",
   );
 });
-it("refuses Google before a counted estimate can authorize spending beyond the claim", async () => {
-  const send = vi.fn(async () => Response.json({ totalTokens: 1 }));
-  const p = acpProxy("antigravity", fake, 100, new AbortController().signal, send);
-  await p.request({
-    method: "POST",
-    host: gatewayHost,
-    path: "/v1beta/models/gemini-3.8-flash:generateContent",
-    authorization: "room-placeholder",
-    body: { contents: [{ parts: [{ text: "hello" }] }] },
-  });
-  expect(send).not.toHaveBeenCalled();
+it("goes by Google's free count, and a tenth, only where the bytes of a request do not fit into what is left", async () => {
+  const text = "word ".repeat(80_000); // 400,000 bytes, about 80,000 tokens
+  const run = async (cents: number, totalTokens: number, promptTokenCount = totalTokens) => {
+    const bodies: Record<string, unknown>[] = [], urls: string[] = [];
+    const send = vi.fn<typeof fetch>(async (url, init) => {
+      urls.push(String(url).split(":").at(-1)!);
+      bodies.push(JSON.parse(String(init?.body)));
+      if (String(url).endsWith(":countTokens")) return Response.json({ totalTokens });
+      return Response.json({ modelVersion: "gemini-3.8-flash", candidates: [{ finishReason: "STOP", content: { role: "model", parts: [{ text: "Read." }] } }],
+        usageMetadata: { promptTokenCount, candidatesTokenCount: 5, totalTokenCount: promptTokenCount + 5 } });
+    });
+    const p = acpProxy("antigravity", fake, cents, new AbortController().signal, send);
+    const { status } = await p.request({
+      method: "POST",
+      host: gatewayHost,
+      path: "/v1beta/models/gemini-3.8-flash:generateContent",
+      authorization: "room-placeholder",
+      body: { contents: [{ role: "user", parts: [{ text }] }] },
+    });
+    return { status, urls, bodies, spent: p.costUsd(), problem: p.problem() };
+  };
+  const answer = "streamGenerateContent?alt=sse";
+  // By bytes the request holds 0.60 dollars for its input and 0.12 for the least answer.
+  expect(await run(80, 1)).toMatchObject({ status: 200, urls: [answer] });
+  const counted = await run(40, 80_000);
+  expect(counted).toMatchObject({ status: 200, urls: ["countTokens", answer] });
+  expect(counted.bodies[0]).toMatchObject({ generateContentRequest: { model: "models/gemini-3.8-flash", contents: [{ role: "user" }] } });
+  // 88,064 tokens of input leave 0.268 of the 0.40 dollars for the answer.
+  expect(counted.bodies[1]).toMatchObject({ generationConfig: { maxOutputTokens: Math.floor((0.4 - 88_064 * 1.5e-6) / 7.5e-6) } });
+  // Too much even by the count: nothing is asked. A count that was wrong: the call held less than it used, and the job ends.
+  expect(await run(20, 80_000)).toMatchObject({ status: 502, urls: ["countTokens"], spent: 0, problem: "the next model call does not fit the job's allowance" });
+  expect(await run(40, 1, 300_000)).toMatchObject({ status: 502, spent: 0, problem: "Google reported more use than the call held" });
 });
 
 it.each(["antigravity", "antigravity-business"] as const)(

@@ -27,7 +27,7 @@ export interface GitIdentity {
 export const settingsCache: {
   providers: readonly ProviderStatusEntry[] | null;
   providersError: string | null;
-  /** providers.openai-compatible.base_url from config, for the presets. */
+  /** providers.openai-compatible.base_url from config: the Custom endpoint, and the old Venice preset's key offer. */
   compatBaseUrl: string | null;
   localBaseUrls: Readonly<Record<string, string>>;
   storedKeys: readonly string[];

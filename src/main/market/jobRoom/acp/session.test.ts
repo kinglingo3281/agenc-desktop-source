@@ -56,6 +56,31 @@ describe("host ACP client in the job room", () => {
       prompted().receive({ jsonrpc: "2.0", id: 8, method: "session/request_permission", params }).send,
     ).toMatchObject({ result: { outcome: { outcome: "cancelled" } } });
   });
+  it("delivers after many steps, however much the model said on the way", () => {
+    const s = roomAcpSession("grok", "Review the code.", () => 7_200, () => true);
+    s.start();
+    s.receive({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
+    s.receive({ jsonrpc: "2.0", id: 2, result: { sessionId: "paid" } });
+    const say = (text: string) => s.receive({ jsonrpc: "2.0", method: "session/update",
+      params: { sessionId: "paid", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    // 300 commands, and about 1 KB said before each of them.
+    for (let step = 0; step < 300; step++) {
+      say("Next I look at this file. ".repeat(40));
+      expect(s.receive({ jsonrpc: "2.0", id: step, method: "session/request_permission", params: {
+        sessionId: "paid", options: [{ kind: "allow_once", optionId: "once" }],
+        toolCall: { kind: "execute", toolCallId: "call", _meta: { "x.ai/tool": { version: 1, name: "run_terminal_command" } }, rawInput: { command: "ls", variant: "Bash", is_background: false } },
+      } }).send).toMatchObject({ result: { outcome: { outcome: "selected" } } });
+    }
+    say("The review.");
+    expect(s.receive({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } })).toEqual({ done: true });
+    expect(s.answer()).toBe("The review.");
+  });
+  it("refuses an answer that is longer than a delivery", () => {
+    const s = prompted(), say = () => s.receive({ jsonrpc: "2.0", method: "session/update",
+      params: { sessionId: "paid", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(200 * 1024) } } } });
+    say();
+    expect(say).toThrow("The room agent returned an invalid ACP message.");
+  });
   it("refuses a different version and partial completion", () => {
     const s = roomAcpSession(
       "opencode",

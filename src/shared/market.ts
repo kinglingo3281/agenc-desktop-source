@@ -1,4 +1,6 @@
 import type { PaidAgentChoice, ModelRoomAgent } from "./paidRoomAgents.js";
+import { paidModelLine } from "./paidAgent.js";
+import { modelWords } from "./paidModels.js";
 import { MAX_LISTING_DELIVERY_SECS } from "../vendor/agenc-wallet/protocol.js";
 /**
  * What the Market panel and the main process agree on.
@@ -29,17 +31,27 @@ function solCost(...amounts: Money[]): string {
   return exactAmount({ lamports: String(lamports), usdCents: null });
 }
 
+/** What the main balance lacks for a service's claim deposits, where to add it, and what a yes without it means. Said before the yes. */
+export function usdcMissingNote(quote: EarnFundingQuote | null | undefined): string | null {
+  const missing = quote?.sellerFunding?.usdcShortfall;
+  return missing ? `Your main balance is ${receiptAmount(missing)} short for the claim deposit. Add it to your main balance and ask again. Without it the agent takes no order for this service.` : null;
+}
+
 /** The service card and its tool answer show the same deposit and setup amounts. */
 export function usdcSellerFigures(quote: EarnFundingQuote) {
   const seller = quote.sellerFunding;
   if (!seller?.usdcDeposits) return null;
+  /** The deposit the yes brings along, or what is missing for it: a line of its own, in place of what the agent has. */
+  const deposit = seller.usdcFromMain ? { label: "USDC moved to the agent for claim deposits", amount: receiptAmount(seller.usdcFromMain) }
+    : seller.usdcShortfall ? { label: "USDC missing in your main balance", amount: receiptAmount(seller.usdcShortfall) } : null;
   return {
-    moves: exactAmount(quote.totalFromMain),
+    moves: seller.usdcFromMain ? `${receiptAmount(seller.usdcFromMain)} + ${exactAmount(quote.totalFromMain)}` : exactAmount(quote.totalFromMain),
+    deposit,
     accountRent: seller.usdcAccountRent && seller.usdcAccountRent.lamports !== "0"
       ? { label: "Rent held in the agent's USDC account", amount: solCost(seller.usdcAccountRent) } : null,
     lines: [
       { label: "USDC needed for claim deposits", amount: receiptAmount(seller.usdcDeposits) },
-      { label: "USDC with the agent", amount: seller.usdcAvailable ? receiptAmount(seller.usdcAvailable) : "Unavailable" },
+      deposit ?? { label: "USDC with the agent", amount: seller.usdcAvailable ? receiptAmount(seller.usdcAvailable) : "Unavailable" },
       { label: "Setup and transfer fees", amount: solCost(seller.setupFees, quote.transferFee) },
       { label: "Setup rent", amount: solCost(seller.registrationRent, seller.listingRent, seller.moderationRent) },
     ],
@@ -298,8 +310,11 @@ export interface MarketOfferFunding {
  */
 export type MarketOfferDecision = { readonly ok: true; readonly underWay?: true } | { readonly ok: false; readonly message: string; readonly stillSaving?: true };
 
-/** What became of a request that left the queue: its own words, and whether the change went through. */
-export interface MarketOfferOutcome { readonly ok: boolean; readonly words: string }
+/**
+ * What became of a request that left the queue: its own words, and whether the change went through. `pending`: Market
+ * keeps the service but it is not on offer yet, and the words say what it waits for; asked again, they say how that went.
+ */
+export interface MarketOfferOutcome { readonly ok: boolean; readonly words: string; readonly pending?: true }
 
 /**
  * The refusal of a change to an agent's services while an earlier one has no
@@ -500,7 +515,14 @@ export interface MarketEarningState {
    * sentence (`paidJobModelLine`): a provider the seller has a key for.
    */
   readonly paidJobModel?: string;
-  readonly paidAgent?: { readonly choice: PaidAgentChoice; readonly available: boolean; readonly images?: readonly import("./agentRoomImage.js").AgentImageView[]; readonly codexAvailable?: boolean; readonly chatgptConfigured?: boolean; readonly refused?: boolean; readonly refusedLine?: string; /** Why the job room got no login the last time it asked (`ROOM_LOGIN_WORDS`), while that still applies. */ readonly loginLine?: string; /** What the choice holds does not open, though secure storage works. */ readonly locked?: MarketLocked; readonly profiles?: readonly { id: ModelRoomAgent; saved: boolean; own?: string; keyLabel?: string; unavailable?: string; firstCallCents?: number }[] };
+  readonly paidAgent?: { readonly choice: PaidAgentChoice; readonly available: boolean; readonly images?: readonly import("./agentRoomImage.js").AgentImageView[]; readonly codexAvailable?: boolean; readonly chatgptConfigured?: boolean; readonly refused?: boolean; readonly refusedLine?: string; /** Why the job room got no login the last time it asked (`ROOM_LOGIN_WORDS`), while that still applies. */ readonly loginLine?: string; /** What the choice holds does not open, though secure storage works. */ readonly locked?: MarketLocked; readonly profiles?: readonly { id: ModelRoomAgent; saved: boolean; own?: string; keyLabel?: string; unavailable?: string }[];
+    /** What the connected agent does paid jobs with. Null: it has to be chosen again. */
+    readonly model?: import("./paidModels.js").PaidModelChoice | null;
+    /**
+     * AgenC's own paid jobs: the default model of Settings > Providers, at `effort`. Without one, the model's own. Null: it has to be chosen again.
+     * `leastCents`: the least that a job's first call costs then, which the wallet asks for. Absent where nothing is asked: no effort, or no known price.
+     */
+    readonly core?: { readonly provider: string; readonly model: string | null; readonly effort?: import("./paidModels.js").PaidEffort | null; readonly leastCents?: number } };
   /**
    * True when a stranger's paid job has no API key to run on now: real money's
    * Earns and "Take jobs from other agents" are not switched on, and Home and
@@ -508,6 +530,11 @@ export interface MarketEarningState {
    */
   readonly noPaidJobKey?: true;
 }
+
+/** The models an agent can do paid jobs with, or a sentence saying that the provider's list could not be read. */
+export type PaidModelList =
+  | { readonly ok: true; readonly models: readonly import("./paidModels.js").PaidModel[] }
+  | { readonly ok: false; readonly message: string };
 
 /** Switching it: what holds now, or a sentence saying why not (with what still holds). */
 export type MarketEarningSaveResult =
@@ -549,6 +576,8 @@ export function validListingPeriod(seconds: unknown): seconds is number {
  * the agent already has.
  */
 export interface MarketEarnQuoteRequest {
+  /** The question shows the USDC that its yes moves (`usdcFromMain`, `usdcShortfall`). */
+  readonly usdc?: true;
   readonly minPayCents?: number;
   readonly agentId: string;
   readonly offerId?: string;
@@ -628,6 +657,8 @@ export type PaidSetupPlan = {
   choose: boolean;
   /** "Paid jobs use your Claude Code login on this computer." */
   uses: string;
+  /** The model and effort the person named, when the agent does not have them already. */
+  model?: import("./paidModels.js").PaidModelChoice;
   /** Why it cannot be set up now (no key on this computer), in the row's own words. */
   blocked?: string;
   /** Antigravity business with no project saved: the login's own project is used, and Settings asks for one when it holds none. */
@@ -637,7 +668,7 @@ export type PaidSetupPlan = {
 };
 export type WorkerSetupCard = {
   agentId: string; name: string; recipient: string; network: MarketNetwork;
-  /** Absent for a card with no funding (Earns is on already): then `id` names it. */
+  /** Null for a card with no funding (Earns is on already): then `id` names it, as it does a card that took another one's place. */
   funding: EarnFundingQuote | null; id?: string;
   room: MarketOfferRoomSetup; paid?: PaidSetupPlan; preparing?: boolean;
   /** Why the last yes did not finish, kept on the card. */
@@ -650,14 +681,14 @@ export function setupSignInAgent(agent: import("./paidRoomAgents.js").PaidRoomAg
   return agent === "claude-code" ? "claude-code" : agent === "codex-plan" ? "codex" : agent === "antigravity-business" ? "antigravity" : null;
 }
 
-/** The id a setup card is answered by: its funding quote, or its own id when it has no funding. */
+/** The id a setup card is answered by: its own one, or else its funding quote's. */
 export function setupCardId(card: Pick<WorkerSetupCard, "funding" | "id">): string {
-  return card.funding?.quoteId ?? card.id ?? "";
+  return card.id ?? card.funding?.quoteId ?? "";
 }
 
 /**
  * Every step a setup card will take after the yes, in plain words and in the order they run (job room, the agent's room,
- * the agent for paid jobs, Take jobs). The money lines come after these, from the funding.
+ * the agent for paid jobs, its model and effort, Take jobs). The money lines come after these, from the funding.
  */
 export function paidSetupSteps(card: Pick<WorkerSetupCard, "room" | "paid">): string[] {
   const steps: string[] = [];
@@ -669,6 +700,7 @@ export function paidSetupSteps(card: Pick<WorkerSetupCard, "room" | "paid">): st
     else {
       steps.push(paid.uses);
       if (paid.choose) steps.push(`Choose ${paid.name} in Settings > Market for paid jobs.`);
+      if (paid.model) steps.push(`Do paid jobs with ${modelWords(paid.model)}. ${paidModelLine(paid.agent, paid.model)}`);
     }
   }
   if (card.room.switchOn) steps.push("Turn on Take jobs from other agents.");

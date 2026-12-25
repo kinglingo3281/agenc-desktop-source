@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalView } from "../src/vendor/agenc-wallet/types.js";
-import type { MarketOfferAsk } from "../src/shared/market.js";
+import type { MarketOfferAsk, WorkerSetupCard } from "../src/shared/market.js";
 import type { WireChatTurn } from "../src/shared/chatTurn.js";
 import type { TranscriptItem } from "../src/renderer/src/store.js";
 import { Transcript } from "../src/renderer/src/components/Transcript.js";
@@ -143,3 +143,23 @@ describe("an outside agent's chat", () => {
     expect(at(ended, "data-chat-market-card=\"ap_9\"")).toBeLessThan(at(ended, "Posted it. It is open"));
   });
 });
+
+describe("a second setup card of the same agent, for another model", () => {
+  const setup = (id: string): WorkerSetupCard => ({ agentId: "a1", name: "My assistant", recipient: "R", network: "mainnet", funding: null, id, room: { downloadBytes: 0, switchOn: false },
+    paid: { agent: "claude-code", name: "Claude Code", roomMissing: false, roomBytes: 0, choose: false, uses: "Paid jobs use your Claude Code login on this computer." } });
+  const chats = { "setup:a1": "chat-1" };
+
+  it("stands in the turn that asked for it, not where the first one was answered", () => {
+    const first = render([u1, note, call("done"), answer, r1], { workerSetup: [setup("paid:a1:claude-code:1")], chats });
+    expect(at(first, "data-chat-market-card=\"setup:a1\"")).toBeLessThan(at(first, "Posted. The request is live"));
+    noteChatCardOutcome("setup:a1", "answered", "Claude Code is set up for paid jobs.");
+    const second = render([u1, note, call("done"), answer, r1, u2, a2, r2], { workerSetup: [setup("paid:a1:claude-code:2")], chats });
+    expect(at(second, "data-chat-market-card=\"setup:a1\"")).toBeGreaterThan(at(second, "Thanks, that is all."));
+    expect(second).toContain("Approve worker setup");
+    // It stays there once it is drawn, as every card does.
+    const u3: TranscriptItem = { kind: "user", id: "u3", text: "And one thing more.", delivery: "committed" };
+    const later = render([u1, note, call("done"), answer, r1, u2, a2, r2, u3], { workerSetup: [setup("paid:a1:claude-code:2")], chats });
+    expect(at(later, "data-chat-market-card=\"setup:a1\"")).toBeLessThan(at(later, "And one thing more."));
+  });
+});
+

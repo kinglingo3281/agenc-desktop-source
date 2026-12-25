@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { eventsWire, liteAnswerText, liteStreamReply, liteWire, planRoute } from "../../../../../../tests/fixtures/codex-room/provider.js";
 import { firstTurn, planProxy, planToken, roomEvents, roomRequest } from "../../../../../../tests/fixtures/codex-room/liteRoom.js";
 import { MODEL_REQUEST_FAILED, modelRequestFailure, NO_DELIVERY, noDeliveryLine, plainJobFailure } from "../../../jobFailure.js";
+import { CLAIM_TOKENS } from "../../modelCall.js";
 import { checkCodexPlan, codexCheckFailure, createCodexProxy, PLAN_PROBE_FAILED, upstreamReason } from "./responses.js";
 import { answerShape, MODEL, REASON_CHARS, streamText } from "./wire.js";
 
@@ -18,8 +19,11 @@ const catalog = { models: [{ slug: "gpt-6-luna", visibility: "list" }] };
 const signal = new AbortController().signal;
 // What a failure line may hold: the room's own words and the provider's identifiers, in one line.
 const REASON = /^[A-Za-z0-9 '(),:._[\]/-]{1,200}$/;
-/** A call's cost at the reviewed gpt-5.4-mini rate, in dollars. */
-const cost = (input: number, output: number) => (input * 0.75 + output * 4.5) / 1e6;
+// GPT-6 Luna: 0.10 and 0.50 dollars for a million tokens, and a tenth more for a region.
+const cost = (input: number, output: number) => Math.ceil((input * 1_000 + output * 5_000) * 1.1) / 1e10;
+/** What the room's Codex is told: the weight of its own history, and the answer without the model's 12 tokens of thought. */
+const seen = Math.ceil(Buffer.byteLength(JSON.stringify(roomRequest(firstTurn).body)) / 4);
+const ROOM_USE = { input_tokens: seen, output_tokens: 6, total_tokens: seen + 6 };
 const usage = { input_tokens: 1210, input_tokens_details: { cached_tokens: 0 }, output_tokens: 18, total_tokens: 1228 };
 /** The message fixture with `event` (an event's whole data) put in before its in_progress event. */
 /** A job's proxy on the API key's standard route whose model requests `replies` answer in turn (its input counted as 1210). */
@@ -39,7 +43,7 @@ describe("the Lite route's answer, read as the public Codex 0.173.0 reads it", (
     expect(reply.status, String(proxy.problem())).toBe(200);
     expect(roomEvents(reply.body).at(-1)).toMatchObject({ type: "response.completed",
       response: { status: "completed", output: [{ type: "message", phase: "final_answer", content: [{ type: "output_text", text: "ready" }] }],
-        usage: { input_tokens: 1210, output_tokens: 18, total_tokens: 1228 }, end_turn: true } });
+        usage: ROOM_USE, end_turn: true } });
     // The provider's ids, its reasoning and the plan's model stay on the host.
     expect(reply.body).not.toMatch(/rs_fixture|msg_fixture|fixture-reasoning|resp_fixture|gpt-6-luna/);
     expect(proxy.finished()).toBe(true);
@@ -221,7 +225,7 @@ describe("a Lite answer the room still cannot read, said in its content type, ev
 
   it("describes thousands of distinct event names in one bounded pass, so the job's deadline is not held up", async () => {
     // Labels come from fixed sets: however many names an answer holds, the description has few, and finds them quickly.
-    // 60,000 of them, about 2.7 MB: under the 4 MiB the room reads of an answer.
+    // 60,000 of them, about 2.7 MB: under the 12 MiB the host keeps of an answer. Only the first piece of each name is kept.
     const text = Array.from({ length: 60_000 }, (_, i) => 'data: {"type":"response.custom_' + i + '.delta"}\n\n').join("");
     const { proxy } = planProxy([() => liteWire("bare", { text })]);
     const started = performance.now();
@@ -304,9 +308,33 @@ describe("an answer stream, read as the event-stream standard and Codex's reader
   it("ends lines at CR, LF or CRLF, whatever the chunks, and reads nothing after the event that ends it", async () => {
     const tail = 'data: {"type":"response.output_item.done"';
     for (const ends of ["\n", "\r\n", "\r"]) {
+      // The fixture begins with a comment, which is no part of an event.
       const text = liteAnswerText("message").replaceAll("\n", ends) + tail;
-      for (const size of [1, 2, 5, 64, 100_000]) expect(await streamText(chunked(text, size)), JSON.stringify([ends, size])).toBe(text.slice(0, -tail.length));
+      for (const size of [1, 2, 5, 64, 100_000]) expect(await streamText(chunked(text, size)), JSON.stringify([ends, size])).toBe(text.slice(text.indexOf("event: "), -tail.length));
     }
+  });
+
+  it("keeps of an answer's pieces only the first of each kind, and reads one of a hundred thousand tokens", async () => {
+    const piece = (i: number) => 'data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"word ' + i % 10 + '","obfuscation":"abcdefghij"}\n\n';
+    const words = "word ".repeat(100_000);
+    const text = liteAnswerText("message").replace("event: response.completed", Array.from({ length: 100_000 }, (_, i) => piece(i)).join("") + "event: response.completed").replaceAll('"text":"ready"', '"text":' + JSON.stringify(words));
+    expect(Buffer.byteLength(text)).toBeGreaterThan(12 * 1024 * 1024);
+    const read = await streamText(chunked(text, 65_536));
+    expect(read.split("response.output_text.delta").length - 1).toBeLessThanOrEqual(2);
+    expect(read).toContain(JSON.stringify(words));
+    // A piece that names a model in its headers is looked at, whatever its kind.
+    const named = piece(1).replace('"item_id"', '"headers":{"openai-model":"gpt-5.2"},"item_id"');
+    expect(await streamText(chunked(piece(0) + piece(1) + named + named, 50))).toBe(piece(0) + named + named);
+  });
+
+  it("gives up on a provider that says nothing, and not on one that takes its time", async () => {
+    let more!: ReadableStreamDefaultController<Uint8Array>;
+    const reading = streamText(new Response(new ReadableStream<Uint8Array>({ start(controller) { more = controller; } })), undefined, "ChatGPT", 150);
+    for (let i = 0; i < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      more.enqueue(new TextEncoder().encode(": still here\n\n"));
+    }
+    await expect(reading).rejects.toThrow("ChatGPT's answer stopped arriving");
   });
 
   it("stops at an error Codex ends on, and reads on past a notice", async () => {
@@ -392,7 +420,7 @@ describe("what a call is charged: use that agrees with its own answer", () => {
     expect((await proxy.request(roomRequest(firstTurn))).status).toBe(502);
     expect(proxy.problem()).toBe("ChatGPT reported use the room cannot account for");
     expect(recordUsage).toHaveBeenLastCalledWith(null);
-    expect(record).toHaveBeenLastCalledWith(1_000_000, 1);
+    expect(record).toHaveBeenLastCalledWith(CLAIM_TOKENS, 1);
     expect(proxy.costUsd()).toBe(0);
   });
 });
@@ -407,7 +435,7 @@ describe("what a continuation is charged: the items its answer reported, given o
     expect((await proxy.request(roomRequest(firstTurn))).status).toBe(502);
     expect(proxy.problem()).toBe("ChatGPT reported use the room cannot account for");
     expect(recordUsage).toHaveBeenLastCalledWith(null);
-    expect(record).toHaveBeenLastCalledWith(1_000_000, 1);
+    expect(record).toHaveBeenLastCalledWith(CLAIM_TOKENS, 1);
     expect(proxy.costUsd()).toBe(0);
   });
 });
@@ -431,7 +459,7 @@ describe("how an answer ends: its last blank line, and a continuation with nothi
     const first = await proxy.request(roomRequest(firstTurn));
     expect(first.status, String(proxy.problem())).toBe(200);
     expect(roomEvents(first.body).map((event) => event.type)).toEqual(["response.created", "response.completed"]);
-    expect(roomEvents(first.body).at(-1)).toMatchObject({ response: { output: [], end_turn: false, usage: { input_tokens: 1210, output_tokens: 9 } } });
+    expect(roomEvents(first.body).at(-1)).toMatchObject({ response: { output: [], end_turn: false, usage: { input_tokens: expect.any(Number), output_tokens: 0 } } });
     expect(first.body).not.toMatch(/rs_continued|opaque/);
     expect(proxy.finished()).toBe(false);
     expect(proxy.costUsd()).toBeCloseTo(cost(1210, 9), 12);

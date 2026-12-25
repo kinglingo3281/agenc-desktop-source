@@ -638,6 +638,27 @@ function useDeliveryKey(job: JobView, quote: ReviewQuote | null | undefined) {
   return row + "#" + known.version;
 }
 
+/**
+ * Whether an open job was on the screen yet, or the person asked for it. Until then it reads nothing. A job that waits
+ * for the person opens by itself, and forty of them once asked the connection for everything at the same moment: the
+ * one on the screen could not be read, and its Cancel never came (2026-12-24).
+ */
+function useOnScreen(row: { readonly current: Element | null }, open: boolean): readonly [boolean, () => void] {
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver !== "function");
+  useEffect(() => {
+    if (seen || !open || !row.current) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const observer = new IntersectionObserver(found => {
+      clearTimeout(timer);
+      // Not for the jobs that only pass by while the list scrolls.
+      if (found.at(-1)?.isIntersecting) timer = setTimeout(() => setSeen(true), 150);
+    }, { rootMargin: "300px 0px", scrollMargin: "300px 0px" } as IntersectionObserverInit);
+    observer.observe(row.current);
+    return () => { clearTimeout(timer); observer.disconnect(); };
+  }, [seen, open, row]);
+  return [seen, useCallback(() => setSeen(true), [])];
+}
+
 function JobRow({ scope, job, stale, features, agentName, focused, onFocused, onReview, refresh, recheckJobs, walletNames, payers = [], workAsks, movedAt }: {
   readonly scope?: string;
   readonly stale?: boolean;
@@ -675,14 +696,16 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
     waited.current = waitsForPerson;
   }, [waitsForPerson]);
   const row = useRef<HTMLLIElement | null>(null);
+  const [onScreen, show] = useOnScreen(row, open);
   useEffect(() => {
     if (!focused) return;
     setOpen(true);
+    show();
     row.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     // The button that asked is on a tab that is hidden now. Go on from the job, by keyboard too.
     row.current?.querySelector("button")?.focus({ preventScroll: true });
     onFocused();
-  }, [focused, onFocused]);
+  }, [focused, onFocused, show]);
   const [asking, setAsking] = useState(false);
   const [turningDown, setTurningDown] = useState(false);
   const [disputing, setDisputing] = useState(false);
@@ -691,7 +714,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const [references, setReferences] = useState<ReviewDraft["attachments"]>([]);
   /** For a job with private files: the person knows that anybody can read the note and files of this decision. */
   const [publicNote, setPublicNote] = useState(false);
-  const { record, changed, retry, showGaps, paused, reading: termsReading, validUntil } = useReviewRecord(job, open);
+  const { record, changed, retry, showGaps, paused, reading: termsReading, validUntil } = useReviewRecord(job, open && onScreen);
   const hasDisputeReceipt = record?.publication?.action === "dispute" && (record.publication.confirmed || !!record.publication.signature);
   const paymentBlocked = job.canApprove && (changed || (record?.termsAvailable && !record.quote) || record?.quote?.canPay === false);
   const checkingFiles = job.canApprove && record?.quote?.canPay === null;
@@ -709,7 +732,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const action = useAction(refresh);
   const panelId = useId();
   // Opened, a row a list shortened is read whole: the request, the checks, the link and every file.
-  const read = useWholeJob(job, open);
+  const read = useWholeJob(job, open && onScreen);
   const whole = read.job;
   // Different stale list snapshots can disagree with the same delivery. Only a
   // verified agreement or another delivery gives this row a new correction.
@@ -765,6 +788,11 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   const ratingCost = marketDollars(job.ratingCost);
   // A cancel, the person's or the automatic one, may still come: say what the first one costs.
   const refundQuote = cancellationQuote(job, whole, read.state);
+  // Nobody took the job. The button stands there while the figures are read, also when the wallet could not read them now:
+  // it looks again by itself, and the row brings what it found.
+  const cancelUnread = refundQuote === null && buying && !job.terms?.contest && !!job.task &&
+    (job.status === "starting" || job.status === "waiting") &&
+    (complete ? whole.refundUnread === true : job.canRefund || job.refundUnread === true);
   const recordNote =
     buying && (job.status === "waiting" || job.status === "working" || job.status === "changes_requested")
       ? firstRecordSentence(job, "either")
@@ -942,6 +970,23 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
   };
   // Several deliveries wait open below each other. When one is paid the next one moves up, and the pointer still rests there.
   const guard = useCardGuard(movedAt);
+  /**
+   * The delivery that the last press pays: until the job says it is paid, the payment failed, or the wallet offers it again
+   * with new costs. That it cannot be paid for in between ("Payment is unavailable.") is no news.
+   */
+  const [paid, setPaid] = useState<{ readonly hash: string; readonly quote: string | undefined } | null>(null);
+  const paying = paid !== null && paid.hash === job.result?.hash && job.canApprove && (action.busy || quote?.canPay !== true || quote.id === paid.quote);
+  useEffect(() => {
+    if (!paying || action.busy) return;
+    // It went through, and the list has the paid job in a moment. If it has not, the card says again what it knows.
+    const late = setTimeout(() => setPaid(null), 20_000);
+    return () => clearTimeout(late);
+  }, [paying, action.busy]);
+  const pay = (): void => {
+    if (!guard.take()) return;
+    setPaid(job.result?.hash ? { hash: job.result.hash, quote: quote?.id } : null);
+    void action.run(approve, funds).then(ok => { if (!ok) setPaid(null); });
+  };
   const approve = async (): Promise<unknown> => {
     // The button always answers: what keeps it from paying is said on the card (a tester's test of 0.1.16).
     const why = blocked;
@@ -996,7 +1041,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
 
   return (
     <li className={`market-job${open ? " open" : ""}`} ref={row}>
-      <button type="button" className={reviewRowWarning(seen, now) ? "market-job-row market-warn" : "market-job-row"} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
+      <button type="button" className={reviewRowWarning(seen, now) ? "market-job-row market-warn" : "market-job-row"} aria-expanded={open} aria-controls={panelId} onClick={() => { setOpen(!open); show(); }}>
         <span className={`market-status market-status-${statusTone(seen, now)}`}>{statusLabel(seen, now)}</span>
         <span className="market-job-main">
           <strong>{jobTitle(job.title)}</strong>
@@ -1076,7 +1121,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
           {job.canApprove && plain && holdText && quote?.canPay && <p className="market-warn" role="status">
             {needsPrivate ? "Collect the private delivery and read it before paying." : blocked.text}
           </p>}
-          {paymentBlocked && plain && <p className="market-muted" role="status">
+          {paymentBlocked && plain && !paying && <p className="market-muted" role="status">
             {changed ? "The delivery or costs changed." : quote?.paymentBlockedReason ?? "Payment is unavailable."} <button type="button" className="market-link" disabled={action.busy} onClick={retry}>Check the delivery again</button>
           </p>}
           {plain && record?.draft && <button type="button" className="market-button" disabled={!complete}
@@ -1131,9 +1176,9 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
                 picked={picked} onPick={(score) => setPick({ key: pickFor, score })}
                 onChange={(quote) => { const reviewed = record.quote!.id; setStars(quote && { reviewQuoteId: reviewed, quote }); }} />}
             {/* Nothing is paid for a delivery the person cannot read here (`DeliveryUnread` says why). */}
-            {job.canApprove && plain && shown !== null && !paymentBlocked && (!record?.termsAvailable || record.quote?.canPay === true || checkingFiles) && (
-              <button key={review} type="button" className="market-button market-button-primary" disabled={action.busy || !complete || record === undefined || checkingFiles || holdText}
-                onClick={() => { if (guard.take()) void action.run(approve, funds); }} {...(action.busy ? { children: "Paying…" } : payButton)} />
+            {job.canApprove && plain && shown !== null && (paying || (!paymentBlocked && (!record?.termsAvailable || record.quote?.canPay === true || checkingFiles))) && (
+              <button key={review} type="button" className="market-button market-button-primary" disabled={paying || action.busy || !complete || record === undefined || checkingFiles || holdText}
+                onClick={pay} {...(paying || action.busy ? { children: "Paying…" } : payButton)} />
             )}
             {guard.held && <CardReadyNote guard={guard} />}
             {job.canAskChanges && plain && offered("change") && (
@@ -1169,6 +1214,12 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
               <CancelJob key={JSON.stringify([held, job.task, job.status, job.price.mint, job.price.units ?? job.price.lamports, job.firstRecordCost?.lamports, refundQuote])}
                 job={whole} refundQuote={refundQuote} agentName={agentName} disabled={held || action.busy} onConfirm={refund} />
             )}
+            {cancelUnread && plain && <>
+              <button type="button" className="market-button" disabled>Cancel and get the {request ? "reward" : "price"} back</button>
+              {read.state === "reading" ? <span className="market-muted"><MarketTicker text="reading what comes back" /></span>
+                : complete ? <span className="market-muted">What comes back could not be read yet. Market tries again by itself.</span>
+                : <span className="market-warn">What comes back could not be read. <button type="button" className="market-link" onClick={read.retry}>Try again</button></span>}
+            </>}
             {turningDown && (
               <>
                 <button key={review} type="button" className="market-button market-button-danger" disabled={action.busy || !ready} onClick={confirm}>
@@ -1184,7 +1235,7 @@ function JobRow({ scope, job, stale, features, agentName, focused, onFocused, on
                 View the receipt
               </button>
             )}
-            {held && <MarketTicker text="checking this job again" />}
+            {held && !paying && job.status !== "paid" && <MarketTicker text="checking this job again" />}
           </div>
           <JobReceipt job={whole} own={!buying ? agentName ?? "your agent" : fromMain ? "your main balance" : agentName ? `${agentName}'s own money` : "the agent's own money"}>
             {whole.operatorPayment && <PayoutReceipt payment={whole.operatorPayment} />}

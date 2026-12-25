@@ -147,6 +147,59 @@ async function ledgerAfter(events: unknown[]) {
   }
 }
 
+describe("a job at the effort the seller chose", () => {
+  const model = { provider: "anthropic", model: "claude-opus-5-6", effort: "max", output: 128_000 } as const;
+  const denied = (requestedCostNanos: number, maxCostNanos: number) => admission("denied", { reason: "budget_exceeded", details: {
+    budgetDimension: "cost", allocationKey: "run:conv-1", usedCostNanos: 0, heldCostNanos: 0, requestedCostNanos, maxCostNanos } });
+
+  it("hands Core the effort, the model's longest answer and the whole pay", async () => {
+    turnEnding({ finalMessage: "Reviewed.", stopReason: "completed", exitCode: 0 });
+    expect(await job({ model, payCents: 1500 })).toMatchObject({ ok: true });
+    expect(core.settings[0]).toContain('max_budget_usd = 15\nmax_output_tokens = 128000\nreasoning_effort = "max"\n');
+    expect(core.settings[0]).toContain("[providers.anthropic]\nmax_output_tokens = 128000\n");
+    const asked = core.spawnAgent.mock.lastCall?.[0] as { provider?: string; model?: string; taskTokenBudget?: number };
+    expect(asked).toMatchObject({ provider: "anthropic", model: "claude-opus-5-6" });
+    // Opus reads 75 million cached tokens for that money.
+    expect(asked.taskTokenBudget).toBeGreaterThan(75_000_000);
+  });
+
+  it("keeps a job whose pay nobody knows to a million tokens: no money limits it", async () => {
+    turnEnding({ finalMessage: "Done.", stopReason: "completed", exitCode: 0 });
+    await job({ model, payCents: null });
+    expect(core.settings[0]).not.toContain("max_budget_usd");
+    expect(core.settings[0]).toContain('reasoning_effort = "max"');
+    expect(core.spawnAgent.mock.lastCall?.[0]).toMatchObject({ taskTokenBudget: 1_000_000 });
+  });
+
+  it("is not done at all where the pay holds no answer at that effort, and is tried with a shorter one where it does", async () => {
+    // Refused at $2.60 for the whole answer. One dollar holds no 65,536 tokens at $20 for a million, two dollars do.
+    for (const [dollars, exit, next] of [[1, 80, undefined], [2, 79, 65_536]] as const) {
+      const ledger = claimLedger(), told: unknown[] = [];
+      ledger.claim.finish = (...args: unknown[]) => { told.push(args); };
+      turnEnding(ERRORED, [QUEUED, denied(2_600_000_000, dollars * 1_000_000_000), TURN_FAILED]);
+      expect(noDeliveryExit(await job({ model, payCents: dollars * 100, coreClaim: ledger.claim as never }))).toBe(exit);
+      expect(told).toEqual([[true, next]]);
+    }
+  });
+
+  it("never runs at the person's Fast, unless it is the person's own job", async () => {
+    for (const [requestSource, none] of [[undefined, true], ["external", true], ["own", false]] as const) {
+      turnEnding({ finalMessage: "Done.", stopReason: "completed", exitCode: 0 });
+      await job({ model, ...(requestSource && { requestSource }) });
+      expect(core.settings[0]!.includes('\nservice_tier = "default"\n'), requestSource).toBe(none);
+    }
+  });
+
+  it("leaves a private job at the effort its room had: its buyer approved another model", async () => {
+    turnEnding({ finalMessage: "Welcome!", stopReason: "completed", exitCode: 0 });
+    await job({ model, processing: { provider: "deepseek", model: "deepseek-v4-pro" }, hooks: {
+      privateInput: { image: new Uint8Array(), expected: { room: "room", manifest: "manifest", version: 1 }, acknowledge: async () => {} },
+      conversation: { roomTurnState: async () => "ready", send: async () => {} }, delivery: async () => ({ files: [] }),
+    } });
+    expect(core.settings[0]).not.toContain("reasoning_effort");
+  });
+});
+
 describe("review requirements on real claim receipts", () => {
   it("uses a retryable exit for a proven first-call refusal", async () => {
     expect(await ledgerAfter([QUEUED, DENIED, TURN_FAILED])).toEqual({ exit: 79, costUsd: 0 });

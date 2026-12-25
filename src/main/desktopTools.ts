@@ -19,16 +19,6 @@ const tabId = z.string().min(1).max(256).describe("Exact tab ID returned by brow
 const terminalId = z.string().min(1).max(256).describe("Exact terminal ID returned by terminal_open or terminal_list");
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true };
 
-export const DESKTOP_CHART_GUIDANCE = [
-  "To show a chart, emit a ```chart fenced block with v1 JSON (version 1, title, kind). Use real data and name its source and as-of date in the subtitle. Never draw charts with Unicode blocks, text characters or ASCII art.",
-  'Kinds: category uses categories and 1-12 bar|line|area series with numeric data; xy uses line|area|scatter series with {x,y,label?} points; pie uses {label,value} slices and optional donut. Optional format is {"style":"number"}, {"style":"percent"}, {"style":"currency","currency":"USD"} or {"style":"unit","unit":"ms"}; percent values are fractions.',
-  "Timeseries uses series with type line|area|histogram and {time,value} data, or candlestick|bar and {time,open,high,low,close} data. Each series has name, optional scale price|volume|percent and precision. Time is YYYY-MM-DD or UNIX seconds. Optional currency and markers [{time,text}].",
-  'Category example:\n```chart\n{"version":1,"kind":"category","title":"Revenue","categories":["Q1","Q2"],"series":[{"type":"bar","name":"USD","data":[12,15]}]}\n```',
-  'XY example:\n```chart\n{"version":1,"kind":"xy","title":"Experiment","series":[{"type":"scatter","name":"Samples","data":[{"x":1,"y":2}]}]}\n```',
-  'Pie example:\n```chart\n{"version":1,"kind":"pie","title":"Share","slices":[{"label":"A","value":3},{"label":"B","value":2}]}\n```',
-  'Timeseries example:\n```chart\n{"version":1,"kind":"timeseries","title":"Price","series":[{"type":"line","name":"Close","scale":"price","data":[{"time":"2026-09-23","value":101}]}]}\n```',
-].join("\n");
-
 export function terminalFailure(error: unknown, toolName: string, meta: Record<string, unknown> | undefined) {
   if (!(error instanceof TerminalPreDispatchError)) throw error;
   const result = { ...text({ status: "rejected", message: error.message }), isError: true };
@@ -91,28 +81,26 @@ export async function desktopUiResult(control: DesktopControl, owner: DesktopSur
 /**
  * The server instructions ride on every request of a Core chat, while its Desktop
  * tools load on demand (system.searchTools) with their own descriptions. So this
- * says which controls exist and when to load them, and keeps only what holds
- * without a tool call: the user-run command blocks, generated media and charts.
- * How to use one tool is in that tool's description.
+ * says which tools exist for what, by name or by group, and keeps only what holds
+ * without a tool call: the command blocks the user runs. How to use one tool is in
+ * that tool's description. What the chat renders is described once, by Core's
+ * prompt (agenc-core runtime/src/prompts/client-rendering.ts).
  */
 export function desktopToolInstructions(loginShell = process.env.SHELL, platform: NodeJS.Platform = process.platform, scheduledRun = false): string {
   if (platform === "win32") return "Desktop tools (browser, terminal, windows) are unavailable on Windows. Use Core tools that are available to this session and explain when a task requires Desktop controls.";
   const shellName = basename(loginShell ?? "").toLowerCase();
   const preferredTag = /^(?:zsh|sh)$/u.test(shellName) ? `${shellName} or bash` : "bash";
-  const shellGuidance = `The user's login shell is ${shellName || "unknown"}. Tag each command block with ${preferredTag}. `;
-  return "These tools control this conversation's AgenC Desktop window, which the user watches: its browser (browser_*), its terminal (terminal_*), " +
-    "the window and the app's settings, chats and projects (desktop_*), and " +
+  return "Browser, to open a page in the app (not Core Browser or a browser skill): browser_open_tab, browser_read_text, browser_snapshot, browser_click, browser_type, browser_screenshot, browser_*. " +
+    "Visible terminal, for a command the user wants to watch run (full-access sessions only, else exec_command): terminal_open, terminal_run, terminal_*. " +
+    "Window, settings, chats and projects: desktop_state, desktop_*. " +
     (scheduledRun
-      ? "the app's Routines, which a scheduled run may only read (desktop_routine_list/get/runs) and show (desktop_routines_open). "
-      : "the app's Routines (desktop_routine_*), not workspace Cron tasks. ") +
-    "Load the ones you need with system.searchTools; each one's description says how to use it. " +
-    "Use them to open a page in the app's browser (not Core Browser or a browser skill), for a command the user wants to watch run (the visible terminal, not a private shell), " +
-    "and for the window, settings, chats or Routines. Only change app state when the user requests it; these tools grant no permissions. " +
-    "If an operation times out, inspect its state and do not blindly repeat a mutation. " +
-    "When an image or video is generated, Desktop shows it in the chat. Do not print its file path; describe the result briefly. " +
-    "When the user must run a command themselves, such as for a password, key, sudo or access outside the sandbox, put one command per fenced block, with no $ prompt. " + shellGuidance +
-    "For hidden input in bash or zsh, use the portable form: printf 'Paste your key: '; read -rs NAME; echo. Never use read \"VAR?prompt\" (zsh only) or read -p (bash only and different in zsh). " +
-    "The app shows a Run button that executes the block in the user's visible terminal. They type secrets there themselves. Never ask them to paste a secret into chat. After they run it, use terminal_list and terminal_read to see the result. " + DESKTOP_CHART_GUIDANCE;
+      ? "The app's Routines, which a scheduled run may only read (desktop_routine_list/get/runs) and show (desktop_routines_open). "
+      : "The app's Routines, not Cron tasks: desktop_routine_*. ") +
+    "If an operation times out, inspect its state and do not blindly repeat a mutation.\n\n" +
+    "When the user must run a command themselves (a password, key, sudo or access outside the sandbox), put one command per fenced block, " +
+    `tagged ${preferredTag}, with no $ prompt. The app's Run button executes it in their visible terminal, where they type secrets themselves. ` +
+    "Never ask them to paste a secret into chat. For hidden input: printf 'Paste your key: '; read -rs NAME; echo (not read -p or read \"VAR?prompt\"). " +
+    "Then read the result with terminal_list and terminal_read.";
 }
 
 export const DESKTOP_TOOL_INSTRUCTIONS = desktopToolInstructions();
@@ -123,7 +111,7 @@ export function createDesktopToolServer(pane: BrowserPane, terminal: TerminalHos
   const marketTools = market !== undefined && !owner.routineRun;
   const delegationTools = marketTools && market.serviceIncluded === true && delegation !== undefined;
   const server = new McpServer({ name: "agenc-desktop-control", version: "1.0.0" }, { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS, instructions:
-    desktopToolInstructions(process.env.SHELL, process.platform, !!owner.routineRun) + (marketTools ? ` ${MARKET_TOOL_POINTER}` : "") +
+    desktopToolInstructions(process.env.SHELL, process.platform, !!owner.routineRun) + (marketTools ? `\n\n${MARKET_TOOL_POINTER}` : "") +
     (delegationTools ? ` ${DELEGATE_TOOL_POINTER}` : "") });
   installDesktopSchemaBoundary(server, bindingValid);
   const target = (id: string, signal: AbortSignal) => ({ owner, tabId: id, signal });
@@ -196,7 +184,7 @@ export function createDesktopToolServer(pane: BrowserPane, terminal: TerminalHos
   server.registerTool("browser_console", { description: "Read console messages from the specified tab.", inputSchema: { tabId }, annotations: readOnly }, async ({ tabId: id }, extra) => desktopReadResult("browser_console", extra._meta, () => { extra.signal.throwIfAborted(); return text(pane.consoleMessages(target(id, extra.signal))); }));
 
   server.registerTool("terminal_list", { description: "List this conversation's visible terminals without creating a shell.", inputSchema: {}, annotations: readOnly }, async (_args, extra) => desktopReadResult("terminal_list", extra._meta, () => text(terminal.listOwned(owner))));
-  server.registerTool("terminal_open", { description: "Create a visible terminal in this conversation's working directory, which the user watches and can type into. Returns terminal ID, which terminal_run takes, and output cursor. Never guess a terminal ID.", inputSchema: {} }, async (_args, extra) => { try { return text(terminal.openOwned(owner)); } catch (error) { return terminalFailure(error, "terminal_open", extra._meta); } });
+  server.registerTool("terminal_open", { description: "Create a visible terminal in this conversation's working directory, which the user watches and can type into. Returns terminal ID, which terminal_run takes, and output cursor. Never guess a terminal ID. Native visible-terminal mutations require an explicitly full-access session. In restricted sessions use Core exec_command/system.bash for sandboxed commands; never loosen permissions just to control the visible terminal.", inputSchema: {} }, async (_args, extra) => { try { return text(terminal.openOwned(owner)); } catch (error) { return terminalFailure(error, "terminal_open", extra._meta); } });
   server.registerTool("terminal_read", { description: "Read the specified terminal, optionally after its last output cursor. Does not create a terminal.", inputSchema: { terminalId, cursor: z.number().int().nonnegative().optional(), maxChars: z.number().int().min(1).max(40_000).optional() }, annotations: readOnly }, async ({ terminalId: id, ...options }, extra) => desktopReadResult("terminal_read", extra._meta, () => {
     const result = terminal.readOwned(owner, id, options);
     const history = terminal.readOwned(owner, id, { cursor: 0, maxChars: 200_000 });

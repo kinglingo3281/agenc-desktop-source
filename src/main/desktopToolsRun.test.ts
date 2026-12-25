@@ -8,14 +8,11 @@ import type { TerminalHost } from "./terminal.js";
 
 it("instructs user-run blocks and redacts terminal reads and runs for the model", async () => {
   const instructions = desktopToolInstructions("/bin/zsh", "darwin");
-  expect(instructions).toContain("login shell is zsh");
-  expect(instructions).toContain("Tag each command block with zsh or bash");
-  expect(instructions).toContain("one command per fenced block");
+  expect(instructions).toContain("one command per fenced block, tagged zsh or bash, with no $ prompt");
   expect(instructions).toContain("printf 'Paste your key: '; read -rs NAME; echo");
-  expect(instructions).toContain('Never use read "VAR?prompt"');
-  expect(instructions).toContain("or read -p");
+  expect(instructions).toContain('not read -p or read "VAR?prompt"');
   expect(instructions).toContain("terminal_list and terminal_read");
-  expect(desktopToolInstructions("/usr/bin/fish", "linux")).toContain("login shell is fish. Tag each command block with bash");
+  expect(desktopToolInstructions("/usr/bin/fish", "linux")).toContain("one command per fenced block, tagged bash, with no $ prompt");
   expect(desktopToolInstructions(undefined, "win32")).toContain("Desktop tools (browser, terminal, windows) are unavailable on Windows.");
   vi.stubEnv("SHELL", "/bin/zsh");
   const raw = "Bearer abc.def.ghi sk-ant-1234567890abcdefghijkl";
@@ -28,7 +25,7 @@ it("instructs user-run blocks and redacts terminal reads and runs for the model"
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {
     await server.connect(serverTransport); await client.connect(clientTransport);
-    expect(client.getInstructions()).toContain("login shell is zsh");
+    expect(client.getInstructions()).toContain("tagged zsh or bash");
     for (const name of ["terminal_read", "terminal_run"]) {
       const result = await client.callTool({ name, arguments: { terminalId: "tab", ...(name === "terminal_run" ? { command: "print" } : {}) } });
       const value = JSON.parse((result.content as { type: string; text: string }[])[0]!.text);

@@ -68,6 +68,10 @@ export class WorkAnswers {
   asked(id: unknown, agentId: string, action: string, what: string, expiresAt: number | null, figures?: string): void {
     if (typeof id !== "string" || id.length === 0) return;
     this.#asked.delete(id);
+    // An agent has one setup card at a time. The one that this card took the place of waits for nobody.
+    if (action === "setup") for (const [other, entry] of this.#asked) {
+      if (entry.agentId === agentId && entry.action === "setup" && entry.answer === undefined) this.#asked.delete(other);
+    }
     this.#asked.set(id, { agentId, action, what, expiresAt, ...(figures ? { figures } : {}) });
     while (this.#asked.size > MOST) this.#asked.delete(this.#asked.keys().next().value!);
   }

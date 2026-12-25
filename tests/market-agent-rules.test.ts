@@ -5,8 +5,10 @@
  *   to write sea.txt in the chat's folder with its own sentence, while the job
  *   room made the real result.
  * - bug 3: asked only to find paid work, the agent raised a Take card itself.
- * Core chats read MARKET_TOOL_POINTER and the tool descriptions; outside agents
- * read the bridge's offline catalog (market-tools.json), made from the same texts.
+ * Core chats read these rules in the tool descriptions, which load with the tool
+ * and before it can be called; MARKET_TOOL_POINTER, in every request, says which
+ * tool is for what. Outside agents read the bridge's offline catalog
+ * (market-tools.json), made from the same texts.
  */
 import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -41,7 +43,6 @@ async function texts(): Promise<Array<{ who: string; text: string }>> {
   const core = await coreTools();
   const offline = new Map(OFFLINE.tools.map(tool => [tool.name, tool.description ?? ""]));
   return [
-    { who: "Core chat instructions", text: MARKET_TOOL_POINTER },
     { who: "Core market_work", text: core.get("market_work")! },
     { who: "outside agent instructions", text: OFFLINE.instructions },
     { who: "outside agent instructions (live)", text: MARKET_TOOL_INSTRUCTIONS },
@@ -69,6 +70,32 @@ describe("finding work never takes a job (rt16-a bug 3)", () => {
     const core = await coreTools();
     const offline = new Map(OFFLINE.tools.map(tool => [tool.name, tool.description ?? ""]));
     for (const text of [core.get("market_open_tasks")!, offline.get("market_open_tasks")!]) expect(text).toMatch(TAKE_RULE[0]!);
+  });
+});
+
+describe("a Core chat's market texts say each rule once", () => {
+  it("in the description of the tool it is about", async () => {
+    const core = await coreTools();
+    for (const [name, rules] of [
+      ["market_work", [...TAKE_RULE, ...ROOM_RULE, /never call market_offer for it/, /Never say that nothing has been sent/, /say "your main balance"/]],
+      ["market_offer", [/only when the user asks to offer or sell a service/, /Never say that nothing has been sent/, /say "your main balance"/]],
+      ["market_hire", [/Never say that nothing has been sent/, /say "your main balance"/]],
+      ["market_post", [/Never say that nothing has been sent/, /say "your main balance"/]],
+    ] as const) {
+      for (const rule of rules) expect(core.get(name)!.split(rule), `${name} ${rule}`).toHaveLength(2);
+    }
+  });
+
+  it("and the text in every request names the tool for each wish, before one is loaded", async () => {
+    const core = await coreTools();
+    for (const name of MARKET_TOOL_POINTER.match(/market_\w+/g)!) expect(core.has(name), name).toBe(true);
+    for (const route of ["market_find: services to hire", "market_post: post a job", "market_open_tasks: public open tasks",
+      "market_work: take paid work or jobs, earn, or set this agent up for that, never market_offer",
+      "market_offer: only when the user asks to offer or sell a service", "market_status: this agent's own jobs", "market_balance: what the user has",
+      "never another wallet or marketplace tool, skill or program", "Never claim a job is done, paid or refunded unless a tool result says so."]) {
+      expect(MARKET_TOOL_POINTER).toContain(route);
+    }
+    expect(MARKET_TOOL_POINTER.length).toBeLessThan(600);
   });
 });
 

@@ -6,9 +6,9 @@ import dshLinux from "../../../../../packaging/job-room-dsh/x86_64.json";
 import arm from "../../../../../packaging/job-room-acp/aarch64.json";
 import linux from "../../../../../packaging/job-room-acp/x86_64.json";
 import type { PaidRoomAgent } from "../../../../shared/paidRoomAgents.js";
-import { agentPins, codexPins } from "../connected/images.js";
+import { agentPins, codexPins, earlierAgentPins } from "../connected/images.js";
 import { isCodexChoice } from "../../../../shared/paidAgent.js";
-import { inspectRoomAssets, loadRoomAssets } from "../room.js";
+import { inspectRoomAssets, loadRoomAssets, type RoomAssets } from "../room.js";
 import type { RoomPins } from "../pins.js";
 
 export const acpPins: RoomPins = {
@@ -20,22 +20,30 @@ export const dshPins: RoomPins = {
   x86_64: { ...dshLinux, arch: "x86_64" },
 };
 type Arch = "aarch64" | "x86_64";
+/** An agent's folder and the images this build works with there, the one it downloads first. */
 function location(base: string, arch: Arch, agent: PaidRoomAgent) {
-  if (agent === "dsh") return [join(base, "dsh"), arch, dshPins[arch]] as const;
-  if (isPiRoomAgent(agent)) return [join(base, "pi"), arch, piPins[arch]] as const;
-  const claude = agent === "claude-code";
-  const codex = isCodexChoice(agent);
-  return [join(base, claude ? "claude-code" : codex ? "codex" : "acp"), arch, (claude ? agentPins : codex ? codexPins : acpPins)[arch]] as const;
+  if (agent === "dsh") return { dir: join(base, "dsh"), pins: [dshPins[arch]] };
+  if (isPiRoomAgent(agent)) return { dir: join(base, "pi"), pins: [piPins[arch]] };
+  if (agent === "claude-code") return { dir: join(base, "claude-code"), pins: [agentPins[arch], earlierAgentPins[arch]] };
+  return isCodexChoice(agent) ? { dir: join(base, "codex"), pins: [codexPins[arch]] } : { dir: join(base, "acp"), pins: [acpPins[arch]] };
 }
-export function loadPaidImage(base: string, arch: Arch, agent: PaidRoomAgent) {
-  return loadRoomAssets(...location(base, arch, agent));
+export async function loadPaidImage(base: string, arch: Arch, agent: PaidRoomAgent): Promise<RoomAssets> {
+  const { dir, pins } = location(base, arch, agent);
+  let problem: unknown;
+  for (const pin of pins) {
+    try { return await loadRoomAssets(dir, arch, pin); } catch (error) { problem ??= error; }
+  }
+  throw problem;
 }
 export function paidImagePresent(base: string, agent: PaidRoomAgent, arch = process.arch) {
   if (arch !== "x64" && arch !== "arm64") return false;
-  try {
-    inspectRoomAssets(...location(base, arch === "x64" ? "x86_64" : "aarch64", agent));
-    return true;
-  } catch {
-    return false;
-  }
+  const cpu = arch === "x64" ? "x86_64" : "aarch64", { dir, pins } = location(base, cpu, agent);
+  return pins.some(pin => {
+    try {
+      inspectRoomAssets(dir, cpu, pin);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }

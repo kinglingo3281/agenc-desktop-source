@@ -62,6 +62,13 @@ export const MARKET_ROWS = settingRows("market", {
     desc: TAKE_JOBS_NOTE,
     also: ["sell", "selling", "earn", "earning", "earns", "paid jobs", "services", "offer", "income", "make money", "job room", "download", "virtual computer"],
   },
+  // Drawn once Desktop said which agent does the paid jobs.
+  paidAgent: {
+    name: "Agent for paid jobs", under: "takeJobs",
+    also: ["claude code", "codex", "chatgpt plan", "grok build", "opencode", "hermes", "antigravity", "gemini", "deepseek", "pi"],
+  },
+  paidModel: { name: "Model for paid jobs", under: "takeJobs", also: ["opus", "sonnet", "haiku", "gpt", "grok", "gemini", "deepseek", "price"] },
+  paidEffort: { name: "Effort for paid jobs", under: "takeJobs", also: ["reasoning", "thinking", "max effort", "high effort"] },
   reviewWarnings: {
     name: "Delivery review reminders",
     desc: "Notify me 12 hours and 1 hour before a delivery’s review time ends.",
@@ -335,6 +342,12 @@ export function marketConnectionLine(state: MarketConnectionState | null, unread
   return "Included with AgenC, with daily limits.";
 }
 
+/** Who goes on while the connection in use does not answer. Nobody does beside an address from the environment, which can be a test network. */
+export function marketConnectionAwayLine(state: MarketConnectionState | null, adding = false): string | null {
+  if (state === null || adding || state.environment !== null || state.locked !== undefined) return null;
+  return `If it does not answer, Market goes on through ${state.saved === null ? "Solana's public" : "AgenC's"} connection until it does.`;
+}
+
 /**
  * Settings > Market. First "Take jobs from other agents" (TakeJobsRow), then
  * one advanced row: which Solana connection Market uses,
@@ -593,6 +606,7 @@ export function MarketSettings(): ReactNode {
 
   const saved = state?.saved ?? null;
   const choice = adding || saved !== null ? "own" : "agenc";
+  const away = marketConnectionAwayLine(state, adding);
   const choose = (next: string): void => {
     if (next === choice) return;
     setError(null);
@@ -623,6 +637,7 @@ export function MarketSettings(): ReactNode {
           <div className="setting-text">
             <div className="setting-title" id={`${id}-title`}>{MARKET_ROWS.connection.name}</div>
             <div className="setting-desc market-connection-line" id={`${id}-line`}>{marketConnectionLine(state, unreadable, adding)}</div>
+            {away !== null && <div className="setting-desc">{away}</div>}
             {state?.locked?.earlierKey && <LockedSetting onOpened={readAgain} />}
           </div>
           {state !== null && (

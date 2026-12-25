@@ -47,11 +47,16 @@ import type {
   CompactSessionResult,
   ElicitationResponsePayload,
   GoalRunStatus,
+  LocalModelDetail,
   PermissionMode,
   PermissionDecisionPayload,
   SessionInfo,
   ProviderStatusEntry,
 } from "../../shared/types.js";
+import { onLiveModelsStale } from "./liveModelCache.js";
+import { readLiveModels, unknownModelRefusal } from "./liveModels.js";
+import { pickableModels } from "./openRouterRows.js";
+import { unofferedModel } from "./unofferedModel.js";
 import { agentLabel, AGENT_LIST_ROWS, AgentList, RecipientMarks, useOutsideAgents, type AgentPickFailure, type ChatAgent } from "./components/AgentPicker.js";
 import { AgentSignInLine, useAgentSignIn } from "./components/AgentSignIn.js";
 import { isOutsideChatId, outsideModelLabel, outsidePermissionChoices, type OutsideAgentId, type OutsideChatState } from "../../shared/outsideAgents.js";
@@ -1805,7 +1810,7 @@ export function App({
         .then(async (result) => {
           const confirmed = confirmedSessionModelIdentity(result, { provider, model });
           if (confirmed === null) {
-            setSessionNotice({ tone: "error", text: result.summary });
+            setSessionNotice({ tone: "error", text: unknownModelRefusal(result.summary, provider, model, catalogLabel(model, provider) ?? modelDisplay(model)) ?? result.summary });
             return;
           }
           const previousContext = stateRef.current.liveContext[sessionId];
@@ -2236,8 +2241,14 @@ export function App({
   const modelLabelFor = (provider: string | null, model: string): string =>
     compactComposerModelLabel(provider, model);
   const [gpLive, setGpLive] = useState<readonly string[]>([]);
+  const [gpLiveDetails, setGpLiveDetails] = useState<Readonly<Record<string, LocalModelDetail>>>({});
   const [gpLiveFor, setGpLiveFor] = useState<string | null>(null);
   const [gpProbing, setGpProbing] = useState(false);
+  // A setting the listing depends on changed (OpenRouter's zero data
+  // retention): read it again, now if the picker is open.
+  useEffect(() => onLiveModelsStale((providerId) => {
+    setGpLiveFor((current) => (current === providerId ? null : current));
+  }), []);
   const providerCredentialChanged = useCallback((): void => {
     gpProbeEpochRef.current += 1;
     setGpLive([]);
@@ -2253,13 +2264,14 @@ export function App({
     setGpProbing(true);
     try {
       if (providerId === "openai") await refreshOpenAiAuthMode();
-      const result = await window.agenc.probeLocalModels(
+      const result = await readLiveModels(
         providerId,
         url,
         meta?.envVar,
       );
       if (result.ok && epoch === gpProbeEpochRef.current) {
         setGpLive(result.models);
+        setGpLiveDetails(result.details ?? {});
         setGpLiveFor(providerId);
       }
     } catch {
@@ -5426,9 +5438,7 @@ export function App({
         const stored = providerTruth?.storedKeys ?? settingsCache.storedKeys;
         return envVar !== undefined && stored.includes(envVar);
       };
-      const rows = PROVIDER_CATALOG.filter(
-        (meta) => meta.kind !== "preset",
-      ).map((meta) => ({
+      const rows = PROVIDER_CATALOG.map((meta) => ({
         value: meta.id,
         label:
           meta.name,
@@ -5673,16 +5683,18 @@ export function App({
       reported: activeSession === null ? undefined : reportedSessionModel(activeSession.sessionId),
       defaults: coreDraftUsable ? { model: effectiveModel, provider: effectiveProvider } : { model: "", provider: "" },
     });
-  // A session already sitting on an unreachable model answers with silence
-  // and no error. Say so, and leave it up until the model chip fixes it.
-  const unreachableModelNotice =
-    activeModelName !== null &&
-    isModelUnavailable(activeModelName, activeProviderName)
-      ? {
-          tone: "error" as const,
-          text: `${catalogLabel(activeModelName, activeProviderName) ?? modelDisplay(activeModelName)} returns no reply through the daemon. Pick another model above.`,
-        }
-      : null;
+  // A session already sitting on a model nobody is offered any more answers
+  // with silence or a refusal. Say why, offer the model to go on with, and
+  // leave the line up until the chat runs on another one.
+  const activeUnoffered = activeModelName === null ? null : unofferedModel(activeModelName, activeProviderName, modelForProviderSwitch);
+  const unreachableModelNotice = activeUnoffered === null ? null : {
+    tone: "error" as const,
+    text: activeUnoffered.use === undefined ? `${activeUnoffered.text} Pick another model.` : activeUnoffered.text,
+    ...(activeUnoffered.use !== undefined && activeSession !== null ? { action: {
+      label: `Use ${activeUnoffered.use.label}`,
+      run: () => switchSessionModel(activeSession.sessionId, activeProviderName, activeUnoffered.use!.model),
+    } } : {}),
+  };
   const sessionFamily = catalogFor(activeProviderName);
   // Core reports a session's mode once it has taken a turn. This flow never
   // takes one, so without the local fallback its chip read "permissions
@@ -5796,6 +5808,7 @@ export function App({
     providerId: activeChips.providerId,
     curated: gpCurated,
     discovered: gpLiveFor === activeChips.providerId ? gpLive : [],
+    discoveredDetails: gpLiveDetails,
     discoveryCurrent: gpLiveFor === activeChips.providerId,
   });
   const routineDefault = resolveDefaultSessionModel(settings, snapshot);
@@ -5810,7 +5823,7 @@ export function App({
   const routineModels = view !== "routines" && !choiceOpen ? [] : [...routineProviders].flatMap(provider => {
     const meta = PROVIDER_CATALOG.find(entry => entry.id === provider);
     const local = LOCAL_MODEL_PROVIDERS.some(entry => entry.id === provider);
-    const discovered = local ? localModelInventory?.[provider] ?? [] : gpLiveFor === provider ? gpLive : [];
+    const discovered = local ? localModelInventory?.[provider] ?? [] : gpLiveFor === provider ? pickableModels(provider, gpLive, gpLiveDetails) : [];
     const curated = local ? [] : catalogFor(provider).map(entry => ({ id: entry.model, label: entry.label }));
     const models = modelsForPicker({
       providerId: provider, curated, discovered, discoveryCurrent: local || gpLiveFor === provider,
@@ -5831,8 +5844,9 @@ export function App({
     const entry = status.find(row => row.provider === provider);
     const configured = entry?.model;
     if (method === "key" && meta?.listModelsUrl) {
-      const probe = await window.agenc.probeLocalModels(provider, meta.listModelsUrl, entry?.keyEnvVar ?? meta.envVar).catch(() => null);
-      if (probe?.ok) return configured && probe.models.includes(configured) ? configured : probe.models[0] ?? "";
+      const probe = await readLiveModels(provider, meta.listModelsUrl, entry?.keyEnvVar ?? meta.envVar).catch(() => null);
+      const offered = probe?.ok ? pickableModels(provider, probe.models, probe.details) : null;
+      if (offered) return configured && offered.includes(configured) ? configured : offered[0] ?? "";
     }
     if (entry?.usable === false) return "";
     return usableProviderDefault(provider, configured) ?? modelsForProvider(provider)[0]?.model ?? "";

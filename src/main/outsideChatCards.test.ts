@@ -36,7 +36,7 @@ function worker(agentId: string, quoteId: string): MarketToolHost {
   return { agentConnection: vi.fn(async () => ({ client, agentId })) };
 }
 
-async function outsideChat(options: { chatSession?: string; quoteId: string; agentId: string; setup?: (agentId: string, paid?: string) => unknown }) {
+async function outsideChat(options: { chatSession?: string; quoteId: string; agentId: string; setup?: (agentId: string, paid?: string, said?: object) => unknown }) {
   const control = { ui: vi.fn(), window: vi.fn(), routine: vi.fn() };
   const server = new BrowserMcpServer({} as BrowserPane, { listOwned: vi.fn(() => []) } as unknown as TerminalHost,
     async () => "", control as unknown as DesktopControl);
@@ -45,7 +45,7 @@ async function outsideChat(options: { chatSession?: string; quoteId: string; age
   server.setMarketHost({
     agentConnection: async () => { throw new Error("not the chat's agent"); },
     supportsChosenWork: () => true,
-    workerSetup: { request: async (agentId: string, paid?: string) => options.setup ? options.setup(agentId, paid) : ({ agentId, name: "Claude Code", funding: { quoteId: "fund_1" } }) },
+    workerSetup: { request: async (agentId: string, paid?: string, said?: object) => options.setup ? options.setup(agentId, paid, said) : ({ agentId, name: "Claude Code", funding: { quoteId: "fund_1" } }) },
   } as unknown as MarketToolHost);
   const handle = server.marketOnlyBinding({ label: "claude-code", market: worker(options.agentId, options.quoteId),
     ...(options.chatSession !== undefined ? { chatSession: options.chatSession } : {}) });
@@ -100,6 +100,19 @@ describe("market_work setup with an agent for paid jobs", () => {
     expect(agent.description).toMatch(/Never ask for, pass or repeat a key, token or login/);
     const refused = await client.callTool({ name: "market_work", arguments: { action: "setup", agent: "gemini-cli" } });
     expect(refused.isError).toBe(true);
+  });
+  it("passes a model and an effort as the person said them, and none of its own", async () => {
+    const seen: unknown[] = [];
+    const client = await outsideChat({ chatSession: "desktop-chat-4", quoteId: "q", agentId: "agent_b", setup: (agentId, paid, said) => { seen.push([paid, said]); return card(agentId, "claude-code"); } });
+    const tool = (await client.listTools()).tools.find((entry) => entry.name === "market_work")!;
+    const { model, effort } = tool.inputSchema.properties as Record<string, { description: string; enum?: string[] }>;
+    expect(model!.description).toMatch(/Never pick one yourself/);
+    expect(effort!.enum).toEqual(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    for (const more of [{ agent: "claude-code", model: "Opus 5.6", effort: "max" }, { effort: "high" }, { agent: "claude-code" }])
+      expect((await client.callTool({ name: "market_work", arguments: { action: "setup", ...more } })).isError).toBeFalsy();
+    expect(seen).toEqual([["claude-code", { model: "Opus 5.6", effort: "max" }], [undefined, { effort: "high" }], ["claude-code", undefined]]);
+    expect((await client.callTool({ name: "market_work", arguments: { action: "setup", effort: "ultra" } })).isError).toBe(true);
+    expect(seen).toHaveLength(3);
   });
   it("passes the named agent to the card, and the answer lists every step and holds no credential", async () => {
     const seen: unknown[] = [];

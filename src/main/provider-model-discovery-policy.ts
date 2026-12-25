@@ -1,5 +1,10 @@
 import { ownValue } from "../shared/ownValue.js";
 import {
+  ABLITERATION_API_BASE_URL,
+  ABLITERATION_API_KEY_ENV,
+  ABLITERATION_PROVIDER_ID,
+} from "../shared/abliterationProvider.js";
+import {
   CEREBRAS_API_BASE_URL,
   CEREBRAS_API_KEY_ENV,
   CEREBRAS_PROVIDER_ID,
@@ -23,6 +28,11 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_ID,
 } from "../shared/qwenProvider.js";
 import {
+  VENICE_API_BASE_URL,
+  VENICE_API_KEY_ENV,
+  VENICE_PROVIDER_ID,
+} from "../shared/veniceProvider.js";
+import {
   ZAI_API_BASE_URL,
   ZAI_API_KEY_ENV,
   ZAI_CODING_PLAN_API_BASE_URL,
@@ -44,9 +54,13 @@ interface HostedModelDiscoveryTarget {
 const HOSTED_MODEL_DISCOVERY_TARGETS: Readonly<
   Record<string, HostedModelDiscoveryTarget>
 > = Object.freeze({
-  venice: {
-    baseUrl: "https://api.venice.ai/api/v1",
-    authEnvVar: "OPENAI_COMPATIBLE_API_KEY",
+  [VENICE_PROVIDER_ID]: {
+    baseUrl: VENICE_API_BASE_URL,
+    authEnvVar: VENICE_API_KEY_ENV,
+  },
+  [ABLITERATION_PROVIDER_ID]: {
+    baseUrl: ABLITERATION_API_BASE_URL,
+    authEnvVar: ABLITERATION_API_KEY_ENV,
   },
   openai: {
     baseUrl: "https://api.openai.com/v1",

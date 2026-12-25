@@ -35,7 +35,7 @@ it.skipIf(process.platform === "win32")(
       await new Promise(resolve=>init.signal.addEventListener("abort",resolve,{once:true}));
       return Response.json({input_tokens:1});
     };
-    const p=createProviderProxy("fake-wallet-pipe-credential",1,life.signal,send,{current:life.current});
+    const p=createProviderProxy("fake-wallet-pipe-credential",10,life.signal,send,{current:life.current});
     const r=await p.request({host:"127.0.0.1:18321",path:"/v1/messages",method:"POST",authorization:"Bearer "+PLACEHOLDER,
       body:{model:"claude-haiku-4-5-20251001",messages:[{role:"user",content:"test"}],max_tokens:2}});
     writeFileSync(${JSON.stringify(stopped)},String(r.status)); life.close();

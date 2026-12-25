@@ -64,6 +64,7 @@ import type { AppUpdateState } from "../shared/appUpdates.js";
 import type { ProviderAuthPreference, ProviderAuthState, SelectableAuthProvider } from "../shared/providerAuth.js";
 import type { ProviderBalanceSnapshot } from "../shared/providerBalance.js";
 import type { WithheldProviderKey } from "../shared/withheldProviderKey.js";
+import type { VeniceKeyAdoption } from "../shared/veniceProvider.js";
 import type {
   RoutineCapabilities, RoutineCreateParams, RoutineIdParams, RoutineUpdateParams,
   RoutineDeleteParams, RoutineRunsParams, RoutineCancelParams, RoutineResult,
@@ -461,6 +462,9 @@ const api = {
     ipcRenderer.invoke("agenc:setProviderKey", envVar, value),
   deleteProviderKey: (envVar: string): Promise<void> =>
     ipcRenderer.invoke("agenc:deleteProviderKey", envVar),
+  /** Copies the Custom endpoint's Venice key to Venice AI in main; no key crosses here. */
+  adoptVeniceCustomEndpointKey: (): Promise<VeniceKeyAdoption> =>
+    ipcRenderer.invoke("agenc:adoptVeniceCustomEndpointKey"),
   grokOauthLogin: (): Promise<string> =>
     ipcRenderer.invoke("agenc:grokOauthLogin"),
   onGrokOauthProgress: (
@@ -566,7 +570,7 @@ const api = {
     ipcRenderer.invoke("agenc:resolveMessagePaths", cwd, candidates),
   messageFileAction: (cwd: string, candidate: string, action: "reveal" | "open"): Promise<boolean> =>
     ipcRenderer.invoke("agenc:messageFileAction", cwd, candidate, action),
-  pickFile: (kind: "any" | "image"): Promise<string | null> =>
+  pickFile: (kind: "any" | "image" | "folder"): Promise<readonly string[]> =>
     ipcRenderer.invoke("agenc:pickFile", kind),
   saveRecording: (request: SaveRecordingRequest): Promise<SavedRecording> =>
     ipcRenderer.invoke("agenc:saveRecording", request),
@@ -767,6 +771,10 @@ const api = {
     ipcRenderer.invoke("agenc:market:earning:check-login", choice),
   marketSetPaidAgent: (choice: import("../shared/paidRoomAgents.js").PaidAgentChoice, token?: string, receipt?: string): Promise<MarketEarningSaveResult> =>
     ipcRenderer.invoke("agenc:market:earning:agent", choice, token, receipt),
+  marketPaidModels: (agent: import("../shared/paidRoomAgents.js").PaidRoomAgent): Promise<import("../shared/market.js").PaidModelList> =>
+    ipcRenderer.invoke("agenc:market:earning:models", agent),
+  marketSetPaidModel: (agent: import("../shared/paidRoomAgents.js").PaidAgentChoice, model?: string, effort?: import("../shared/paidModels.js").PaidEffort): Promise<MarketEarningSaveResult> =>
+    ipcRenderer.invoke("agenc:market:earning:model", agent, model, effort),
   marketSetTakeJobs: (on: boolean): Promise<MarketEarningSaveResult> =>
     ipcRenderer.invoke("agenc:market:earning:set", on),
   /** Try again to bring real money in line with the switch, after Settings said it could not. */

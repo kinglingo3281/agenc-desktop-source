@@ -6,6 +6,11 @@ const NOW = 1_788_609_600_000;
 const deepseek = { is_available: true, balance_infos: [{ currency: "CNY", total_balance: "110.00", granted_balance: "10.00", topped_up_balance: "100.00" }] };
 const kimi = { code: 0, status: true, data: { available_balance: 8, voucher_balance: 8, cash_balance: -2 } };
 const openrouter = { data: { limit: 100, limit_remaining: 74.5, usage: 25.5, label: KEY, creator_user_id: "do-not-expose-account-id" } };
+// docs.venice.ai/api-reference/endpoint/api_keys/rate_limits, the endpoint Core's /usage reads.
+const venice = { data: { accessPermitted: true, apiTier: { id: "paid", isCharged: true }, balances: { USD: 50.23, DIEM: 100.023, BUNDLED_CREDITS: 25 },
+  keyExpiration: null, nextEpochBegins: "2026-11-23T00:00:00.000Z", rateLimits: [{ apiModelId: "do-not-expose-account-id", rateLimits: [{ amount: 100, type: "RPM" }] }] } };
+// docs.abliteration.ai/api-reference/credits/get-the-credit-balance-for-the-api-keys-organization
+const abliteration = { data: { total_credits: 20, total_usage: 7.5 } };
 
 function setup(response: Response | (() => Promise<Response>) = Response.json(deepseek)) {
   const readKey = vi.fn((): string | undefined | Promise<string | undefined> => KEY);
@@ -21,6 +26,8 @@ describe("explicit provider balance checks", () => {
     ["deepseek", deepseek, "https://api.deepseek.com/user/balance", "DEEPSEEK_API_KEY"],
     ["kimi", kimi, "https://api.moonshot.ai/v1/users/me/balance", "MOONSHOT_API_KEY"],
     ["openrouter", openrouter, "https://openrouter.ai/api/v1/key", "OPENROUTER_API_KEY"],
+    ["venice", venice, "https://api.venice.ai/api/v1/api_keys/rate_limits", "VENICE_API_KEY"],
+    ["abliteration", abliteration, "https://api.abliteration.ai/v1/credits", "ABLIT_KEY"],
   ] as const)("uses only the documented %s endpoint and its server-owned key", async (id, payload, url, keyName) => {
     const { service, fetch, readKey } = setup(Response.json(payload));
     expect(fetch).not.toHaveBeenCalled(); expect(readKey).not.toHaveBeenCalled();
@@ -57,12 +64,49 @@ describe("explicit provider balance checks", () => {
     expect(result.message).toContain("no spending limit");
   });
 
+  it("reads Venice's USD, DIEM and bundled credits apart, and never sums them", async () => {
+    const result = await setup(Response.json(venice)).service.refresh("venice");
+    expect(result).toMatchObject({ kind: "account_balance", status: "available" });
+    expect(result.balances).toEqual([
+      { currency: "USD", available: 50.23 }, { currency: "DIEM", available: 100.023 },
+      { currency: "USD", available: 25, pool: "bundled" },
+    ]);
+  });
+
+  it.each([
+    [{ USD: 12, DIEM: 0, BUNDLED_CREDITS: 0 }, [{ currency: "USD", available: 12 }]],
+    [{ USD: 0, DIEM: 0, BUNDLED_CREDITS: 0 }, [{ currency: "USD", available: 0 }]],
+    [{ DIEM: 3.5 }, [{ currency: "DIEM", available: 3.5 }]],
+    [{ DIEM: 0, BUNDLED_CREDITS: 0 }, [{ currency: "DIEM", available: 0 }]],
+    [{ USD: null, BUNDLED_CREDITS: 10 }, [{ currency: "USD", available: 10, pool: "bundled" }]],
+  ] as const)("shows Venice's zero DIEM and bundled credits only when nothing else was reported: %j", async (balances, expected) => {
+    const result = await setup(Response.json({ data: { balances } })).service.refresh("venice");
+    expect(result.balances).toEqual(expected);
+  });
+
+  it("reads abliteration.ai's credits left, which can be below zero", async () => {
+    expect((await setup(Response.json(abliteration)).service.refresh("abliteration")).balances)
+      .toEqual([{ currency: "USD", available: 12.5 }]);
+    expect((await setup(Response.json({ data: { total_credits: 5, total_usage: 6.25 } })).service.refresh("abliteration")).balances)
+      .toEqual([{ currency: "USD", available: -1.25 }]);
+  });
+
+  it("takes a Venice body up to its own larger bound only", async () => {
+    const padded = (payload: object, bytes: number) => new Response(JSON.stringify(payload).replace("{", `{"pad":"${" ".repeat(bytes)}",`),
+      { headers: { "content-type": "application/json" } });
+    expect(await setup(padded(venice, PROVIDER_BALANCE_MAX_BYTES * 2)).service.refresh("venice")).toMatchObject({ status: "available" });
+    expect(await setup(padded(venice, 1024 * 1024)).service.refresh("venice")).toMatchObject({ errorCode: "invalid_response", balances: [] });
+    // The other providers keep the default bound.
+    expect(await setup(padded(deepseek, 16)).service.refresh("deepseek")).toMatchObject({ status: "available" });
+    expect(await setup(padded(deepseek, PROVIDER_BALANCE_MAX_BYTES * 2)).service.refresh("deepseek")).toMatchObject({ errorCode: "invalid_response" });
+  });
+
   it("retains an actual zero balance", async () => {
     const result = await setup(Response.json({ data: { limit: 0, limit_remaining: 0 } })).service.refresh("openrouter");
     expect(result).toMatchObject({ status: "available", balances: [{ currency: "USD", available: 0, limit: 0 }] });
   });
 
-  it.each(["openai", "anthropic", "grok", "gemini", "meta", "qwen", "qwen-token-plan", "cerebras", "zai", "zai-coding-plan", "groq", "mistral", "github", "minimax", "nvidia-nim", "amazon-bedrock", "venice", "ollama", "lmstudio", "openai-compatible", "__proto__", "constructor", "https://attacker.invalid/", KEY])("never reads or sends keys for unsupported %s", async (id) => {
+  it.each(["openai", "anthropic", "grok", "gemini", "meta", "qwen", "qwen-token-plan", "cerebras", "zai", "zai-coding-plan", "groq", "mistral", "github", "minimax", "nvidia-nim", "ollama", "lmstudio", "openai-compatible", "__proto__", "constructor", "https://attacker.invalid/", KEY])("never reads or sends keys for unsupported %s", async (id) => {
     const { service, readKey, fetch } = setup();
     const result = await service.refresh(id);
     expect(result).toMatchObject({ status: "unavailable", refreshSupported: false, balances: [], checkedAt: null });
@@ -176,6 +220,16 @@ describe("untrusted balance response boundaries", () => {
 
   it.each([{ ...kimi, status: false }, { ...kimi, code: 123 }, { ...kimi, data: { available_balance: "8", voucher_balance: 8, cash_balance: -2 } }, { ...kimi, data: { available_balance: null, voucher_balance: 8, cash_balance: -2 } }])("rejects Kimi failures or nonnumeric balances", async payload => {
     expect(await setup(Response.json(payload)).service.refresh("kimi")).toMatchObject({ errorCode: "invalid_response", balances: [] });
+  });
+
+  it.each([null, {}, { data: {} }, { data: { balances: {} } }, { data: { balances: { USD: "50" } } }, { data: { balances: { USD: 1e13 } } },
+    { data: { balances: { DIEM: Number.NaN } } }, { data: { balances: [] } }])("rejects Venice bodies without a readable balance: %j", async payload => {
+    expect(await setup(Response.json(payload)).service.refresh("venice")).toMatchObject({ errorCode: "invalid_response", balances: [] });
+  });
+
+  it.each([null, { data: {} }, { data: { total_credits: 5 } }, { data: { total_credits: "5", total_usage: 1 } }, { data: { total_credits: -1, total_usage: 0 } },
+    { data: { total_credits: 5, total_usage: -1 } }])("rejects abliteration.ai bodies without both totals: %j", async payload => {
+    expect(await setup(Response.json(payload)).service.refresh("abliteration")).toMatchObject({ errorCode: "invalid_response", balances: [] });
   });
 
   it.each([{ data: {} }, { data: { limit: null, limit_remaining: 20 } }, { data: { limit: 10, limit_remaining: 20 } }, { data: { limit: 1e13, limit_remaining: 1 } }, { data: { limit: -10, limit_remaining: -20 } }])("does not derive OpenRouter balances from incomplete or contradictory fields", async payload => {

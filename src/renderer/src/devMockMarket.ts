@@ -1,5 +1,8 @@
 import { imageId, imageGroups, imageGroupOf, type AgentImageId, type AgentImageView } from "../../shared/agentRoomImage.js";
 import { agentRoomReleases } from "../../shared/agentRoomReleases.js";
+import { MODEL_NOT_IN_ACCOUNT, paidAgentLine } from "../../shared/paidAgent.js";
+import { effortWords, listedProvider, modelsFor, startingModels, type PaidEffort, type PaidModel, type PaidModelChoice } from "../../shared/paidModels.js";
+import type { PaidRoomAgent } from "../../shared/paidRoomAgents.js";
 /**
  * A pretend Market for the browser preview (no Electron, no service, no chain).
  *
@@ -104,6 +107,8 @@ type MarketApi = Pick<
   | "marketAgentRoomImage"
   | "marketCheckPaidLogin"
   | "marketSetPaidAgent"
+  | "marketPaidModels"
+  | "marketSetPaidModel"
   | "marketSetTakeJobs"
   | "marketRetryEarning"
   | "marketRecheckRoom"
@@ -231,6 +236,13 @@ export function createMockMarket(): MarketApi {
   }));
   let imageTimer: ReturnType<typeof setTimeout>;
   let paidAgent: import("../../shared/paidRoomAgents.js").PaidAgentChoice = "core";
+  /** The seller's models for paid jobs, by agent. The two lists stand for the providers' own. */
+  const paidModels: Partial<Record<PaidRoomAgent, PaidModelChoice | null>> = {};
+  const paidModelNow = (agent: PaidRoomAgent): PaidModelChoice | null => paidModels[agent] === undefined ? startingModels[agent] : paidModels[agent];
+  const paidModelList = (agent: PaidRoomAgent): readonly PaidModel[] => listedProvider(agent) === null ? modelsFor(agent)
+    : [startingModels[agent].model, ...Array.from({ length: 30 }, (_, i) => ({ ...startingModels[agent].model, id: `demo-${i + 1}`, name: `Demo model ${i + 1}`,
+      rates: { input: 1_000 * (i + 1), cached: 100, write: 1_000 * (i + 1), output: 4_000 * (i + 1) } }))];
+  let coreEffort: PaidEffort | undefined;
   let takeJobs = true;
   let roomReason: string | null = null;
   let hostedNoKvm = false;
@@ -264,9 +276,10 @@ export function createMockMarket(): MarketApi {
         codexAvailable:hasRoom && demoImages.some(image => image.id === "codex" && image.installed), chatgptConfigured:false,
         ...(hasRoom && {images:demoImages.map(image=>({...image})), profiles:[
           ...(["grok","opencode","opencode-go","hermes","antigravity"] as const).map(id=>({id,saved:false})),
-          {id:"dsh" as const,saved:false,own:"Uses your dsh login on this computer (DeepSeek Flash).",firstCallCents:16},
-        ]})},
-      paidJobModel: paidAgent === "codex-api" ? "Paid jobs use Codex on your OpenAI API key." : paidAgent === "claude-code" ? "Paid jobs use Claude Code in the job room." : "Paid jobs run on your DeepSeek API key, model deepseek v4.1 flash.",
+          {id:"dsh" as const,saved:false,own:"Uses your dsh login on this computer."},
+        ]}),
+        ...(paidAgent === "core" ? {core:{provider:"deepseek",model:"deepseek-flash",...(coreEffort && {effort:coreEffort,leastCents:coreEffort === "max" ? 9 : coreEffort === "high" ? 3 : 2})}} : {model:paidModelNow(paidAgent)})},
+      paidJobModel: paidAgent === "core" ? `Paid jobs run on your DeepSeek API key, model deepseek v4.1 flash${coreEffort ? ", " + effortWords(coreEffort) : ""}.` : paidAgentLine(paidAgent, paidModelNow(paidAgent)),
     };
   };
   const earningListeners = new Set<(state: MarketEarningState) => void>();
@@ -2033,6 +2046,19 @@ export function createMockMarket(): MarketApi {
     marketCheckPaidLogin: async () => ({ ok: true, receipt: crypto.randomUUID() }),
     marketSetPaidAgent: async (choice) => {
       paidAgent = choice;
+      tellEarning();
+      return { ok: true, state: earningState() };
+    },
+    marketPaidModels: async (agent) => ({ ok: true, models: paidModelList(agent) }),
+    marketSetPaidModel: async (agent, id, effort) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (agent === "core") coreEffort = effort;
+      else {
+        const model = paidModelList(agent).find((row) => row.id === id);
+        // One model of the demo stands for one that the account does not have.
+        if (model === undefined || model.id === "claude-fable-5-2") return { ok: false, message: MODEL_NOT_IN_ACCOUNT, state: earningState() };
+        paidModels[agent] = { model, ...(effort !== undefined && { effort }) };
+      }
       tellEarning();
       return { ok: true, state: earningState() };
     },

@@ -51,8 +51,8 @@ describe("the reason, in plain words", () => {
   });
 
   it("a provider Settings sets up without a key field reads as not set up", () => {
-    expect(describeCoreRefusal(new Error("AgencRpcError: amazon-bedrock provider requires credentials."), generic))
-      .toEqual({ text: "Amazon Bedrock is not set up", provider: { id: "amazon-bedrock", takesKey: false } });
+    expect(describeCoreRefusal(new Error("AgencRpcError: ollama provider requires credentials."), generic))
+      .toEqual({ text: "Ollama is not set up", provider: { id: "ollama", takesKey: false } });
   });
 });
 

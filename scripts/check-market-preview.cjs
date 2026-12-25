@@ -147,11 +147,20 @@ app.whenReady().then(async () => {
       assert.ok(ok, `no enabled button "${text}" in ${scope}`);
       await wait();
     };
+    /** Jobs goes to its job by itself then, and takes no press for a moment (CARD_SETTLE_MS in market/parts.tsx). */
+    const lookAtIt = async () => {
+      await clickText('Look at it', '.market-needs');
+      await wait(800);
+    };
+    /** A job's button is on once its cost is read. After the list has moved it takes no press for a moment (useCardGuard). */
     const clickJobDecision = async (row, label) => {
+      const press = act => js(`const button = [...${row}.querySelectorAll("button")].find(b => b.innerText.trim() === ${JSON.stringify(label)} && !b.disabled);
+        if (!button) return false; ${act} return true;`);
       for (let i = 0; i < 100; i++) {
-        const clicked = await js(`const button = [...${row}.querySelectorAll("button")].find(b => b.innerText.trim() === ${JSON.stringify(label)} && !b.disabled);
-          if (!button) return false; button.click(); return true;`);
-        if (clicked) return;
+        if (await press('')) {
+          await wait(800);
+          if (await press('button.click();')) return;
+        }
         await wait(100);
       }
       throw new Error(`No available "${label}" decision on this job.`);
@@ -765,7 +774,7 @@ app.whenReady().then(async () => {
     await place('Notifications');
     await until('.market-needs .market-need');
     assert.match(await js('return document.querySelector(".market-need").innerText;'), /Haiku Writer is ready/);
-    await clickText('Look at it', '.market-needs');
+    await lookAtIt();
     assert.equal(await js('return document.querySelector(".market-nav [aria-selected=true]").id;'), 'market-tab-jobs');
     assert.match(await js('return document.querySelector(".market-delivery").innerText;'), /grandmother's garden/);
     assert.equal(await badge(), '1', 'a delivery to look at counts on the sidebar');
@@ -791,8 +800,11 @@ app.whenReady().then(async () => {
     await plainWords('paid job');
     await capture('market-08-paid-and-rated');
 
-    const jobAction = (request, label) => observe(request + ': ' + label, async () =>
-      (await jobButtons(request))?.includes(label));
+    /** The list has moved when a delivery comes, and its buttons take no press for a moment then (useCardGuard). */
+    const jobAction = async (request, label) => {
+      await observe(request + ': ' + label, async () => (await jobButtons(request))?.includes(label));
+      await wait(800);
+    };
 
     // 5b. A delivery that is a picture is a file to open, not a page of code.
     //     It opens as a web address, and nothing else is ever handed to the opener.
@@ -812,7 +824,7 @@ app.whenReady().then(async () => {
     assert.deepEqual(await js('return window.__opened;'), ['https://deliveries.example/three-logo-ideas.svg']);
     await plainWords('a picture delivered');
     await capture('market-08b-a-picture-delivered');
-    await js(`[...${steep}.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(paysNow('$2.40'))}).click(); return true;`);
+    await clickJobDecision(steep, paysNow('$2.40'));
     await gone('.market-needs');
     await type('.market-search input', '');
 
@@ -841,7 +853,7 @@ app.whenReady().then(async () => {
     await noOverflow('.market-workspace');
     await js(`${card}.querySelector('.market-files').scrollIntoView({ block: 'center' }); return true;`);
     await capture('market-08c-a-file-delivered');
-    await js(`[...${card}.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(paysNow('$0.60'))}).click(); return true;`);
+    await clickJobDecision(card, paysNow('$0.60'));
     // The badge switches to its away cadence on leaving Market. Account for
     // this payment before checking the next, unrelated chat approval.
     await waiting('Postcard payment', 0, answered);
@@ -906,7 +918,7 @@ app.whenReady().then(async () => {
     await until('#market-tab-notifications');
     await place('Notifications');
     await observe('Notification delivery', () => js('return !!document.querySelector(".market-needs .market-need");'));
-    await clickText('Look at it', '.market-needs');
+    await lookAtIt();
     await untilText('Turn it down');
     await js(`return window.agenc.marketCall("jobs.list", { role: "buying" }).then(({ result }) => {
       const delivered = result.jobs.find(job => job.status === "delivered");
@@ -1027,7 +1039,7 @@ app.whenReady().then(async () => {
     assert.deepEqual(await jobButtons('A one-line slogan for a bakery'), [paysNow('$3.00'), 'Ask for changes', 'Turn it down']);
     await js(`${slogan}.scrollIntoView({ block: 'center' }); return true;`);
     await capture('market-12e-request-delivered');
-    await js(`[...${slogan}.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(paysNow('$3.00'))}).click(); return true;`);
+    await clickJobDecision(slogan, paysNow('$3.00'));
     await untilText('Done. $3.00 was paid for it.');
     await gone('.market-needs');
     assert.equal(await js(`return ${slogan}.querySelectorAll('.market-rate').length;`), 0, 'a request has no service to rate');
@@ -1125,7 +1137,7 @@ app.whenReady().then(async () => {
     await requestStatus(cafe, 'Waiting for someone to take it.');
     await js(`const row=${cafe}; if(!row.classList.contains('open')) row.querySelector('.market-job-row').click(); return true;`);
     for (let i = 0; i < 30 && !((await jobButtons('garden cafe')) || []).includes('Cancel and get the reward back'); i++) await wait(100);
-    await js(`[...${cafe}.querySelectorAll('button')].find(b=>b.innerText.trim()==='Cancel and get the reward back').click(); return true;`);
+    await clickJobDecision(cafe, 'Cancel and get the reward back');
     // Cancelling closes the job for good, so the app asks once more and says what comes back.
     await untilText('Cancel this job?');
     const cancelling = await js('return document.querySelector(".dialog").innerText;');
@@ -1290,7 +1302,7 @@ app.whenReady().then(async () => {
     assert.match(turnedDown, /A buyer turned down My assistant's work/);
     assert.match(turnedDown, /You can dispute it for a bond of \$1\.00 until .+\. If you do not, the price goes back to the buyer\./);
     assert.equal(await badge(), '1', 'a turn-down the person may dispute counts on the sidebar');
-    await clickText('Look at it', '.market-needs');
+    await lookAtIt();
     const sign = `[...document.querySelectorAll('.market-jobs .market-job')].find(e=>e.innerText.includes('Shop sign words'))`;
     for (let i = 0; i < 50 && !(await js(`return !!${sign}?.querySelector('.market-facts');`)); i++) await wait(100);
     assert.equal(await js(`return ${sign}.querySelector('.market-status').innerText;`), 'turned down');

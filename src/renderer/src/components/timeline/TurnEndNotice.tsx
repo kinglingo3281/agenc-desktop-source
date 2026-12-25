@@ -1,3 +1,4 @@
+import { withoutCliCommand } from "../../../../shared/formerProviders.js";
 import { modelRefused } from "../../../../shared/providerWait.js";
 import { useState } from "react";
 import type { OutsideChatActionResult } from "../../../../shared/outsideAgents.js";
@@ -54,7 +55,7 @@ export const FAILED_TEXT_MAX = 240;
 
 /** A failure message as the end line reads it: one run of sentences, cut at FAILED_TEXT_MAX characters. */
 export function failedText(message: string): { readonly shown: string; readonly full: string; readonly cut: boolean } {
-  const full = message.replace(/\s+/g, " ").trim();
+  const full = withoutCliCommand(message.replace(/\s+/g, " ").trim());
   if (full.length <= FAILED_TEXT_MAX) return { shown: full, full, cut: false };
   return { shown: `${full.slice(0, FAILED_TEXT_MAX - 1).trimEnd()}…`, full, cut: true };
 }

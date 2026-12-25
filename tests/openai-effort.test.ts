@@ -30,11 +30,11 @@ describe("OpenAI reasoning catalog", () => {
   // developers.openai.com/api/docs/models/gpt-6-sol and /gpt-6-luna (2026-09-22).
   it("lists the reasoning rows in Core's default order with the documented window and tiers", () => {
     const openai = modelsForProvider("openai").map(row => row.model);
-    expect(openai.slice(0, 10)).toEqual([
-      "gpt-6.2-astra", "gpt-6-astra", "gpt-5.6-sol", "gpt-6.2-sol", "gpt-6.1-sol",
+    expect(openai.slice(0, 11)).toEqual([
+      "gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-astra", "gpt-5.6-sol", "gpt-6.2-sol", "gpt-6.1-sol",
       "gpt-6.1-terra", "gpt-6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-5.6-luna",
     ]);
-    for (const [model, label] of [["gpt-6.2-astra", "GPT-6.2 Astra"], ["gpt-6.2-sol", "GPT-6.2 Sol"], ["gpt-6.1-terra", "GPT-6.1 Terra"]] as const) {
+    for (const [model, label] of [["gpt-6.3-astra", "GPT-6.3 Astra"], ["gpt-6.2-astra", "GPT-6.2 Astra"], ["gpt-6.2-sol", "GPT-6.2 Sol"], ["gpt-6.1-terra", "GPT-6.1 Terra"]] as const) {
       expect(catalogLabel(model, "openai")).toBe(label);
       expect(catalogContextWindow(model, "openai")).toBe(1_050_000);
       expect(catalogVision(model, "openai")).toBe(true);

@@ -56,7 +56,7 @@ const QWEN_TOKEN_PLAN_LEADING_IDS = [
  * and the plan's DeepSeek and GLM deployments), Desktop's leading order first.
  */
 export const QWEN_TOKEN_PLAN_CHAT_MODEL_IDS: readonly string[] = Object.freeze([
-  ...QWEN_TOKEN_PLAN_LEADING_IDS,
+  ...QWEN_TOKEN_PLAN_LEADING_IDS.filter((model) => model in QWEN_TOKEN_PLAN_REVIEWED),
   ...Object.keys(QWEN_TOKEN_PLAN_REVIEWED).filter(
     (model) => !(QWEN_TOKEN_PLAN_LEADING_IDS as readonly string[]).includes(model),
   ),
@@ -73,15 +73,7 @@ export function isQwenTokenPlanChatModelId(id: string): boolean {
 
 /** Models currently supported through the separate Token Plan product. */
 export const QWEN_TOKEN_PLAN_CHAT_MODELS: readonly QwenChatModel[] =
-  Object.freeze(
-    QWEN_TOKEN_PLAN_CHAT_MODEL_IDS.map((model) => {
-      const metadata = QWEN_TOKEN_PLAN_REVIEWED[model];
-      if (metadata === undefined) {
-        throw new Error(`Missing QwenCloud Token Plan metadata for ${model}`);
-      }
-      return metadata;
-    }),
-  );
+  Object.freeze(QWEN_TOKEN_PLAN_CHAT_MODEL_IDS.map((model) => QWEN_TOKEN_PLAN_REVIEWED[model]!));
 
 const QWEN_MEDIA_MODEL_PART =
   /(?:^|[-_.:/])(?:asr|audio|embedding|image|moderation|ocr|rerank|speech|tts|video|voice)(?:$|[-_.:/])/i;

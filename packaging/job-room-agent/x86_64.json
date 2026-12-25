@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "arch": "x86_64",
   "kernel": {
     "file": "vmlinuz",
@@ -11,6 +11,6 @@
   "rootfs": {
     "file": "rootfs.squashfs",
     "bytes": 487763968,
-    "sha256": "9c41ecab7168891af2a5f7c2fca52deb0fa83107aa6a2ca2d9cea5860b628595"
+    "sha256": "f30da0a545466c1404fdca22f32c75be90be192cabc3d5d2c8b48215941718dd"
   }
 }

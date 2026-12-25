@@ -64,6 +64,18 @@ it("offers the selected missing image before asking for its login", () => {
   expect(html).not.toContain("Replace login");
 });
 
+it("offers a newer Claude Code room beside the one that is in use", () => {
+  const row = (newer: boolean) => renderToStaticMarkup(createElement(PaidAgentRow, {
+    state: { choice: "claude-code", available: true,
+      images: [{ id: "claude-code", name: "Claude Code", group: "claude-code", bytes: 160608256, have: 0, installed: true, ...(newer && { newer: true as const }) }] },
+    onSaved: () => {},
+  }));
+  expect(row(true)).toContain("In use for paid jobs. The new room takes longer jobs.");
+  expect(row(true)).toContain("Download the new room (153 MB)");
+  expect(row(true)).toContain("Uses your Claude Code login on this computer.");
+  expect(row(false)).not.toContain("new room");
+});
+
 it("shows one shared download and keeps its removal away from the active login", () => {
   const images = [
     {id:"grok" as const, name:"Grok Build", group:"acp" as const, installed:true, bytes:336232448, have:0},
@@ -103,7 +115,7 @@ it("offers to resume a cut base without offering to discard another room's files
 it("offers the Pi room download before asking for a Pi key", () => {
   const html = renderToStaticMarkup(createElement(PaidAgentRow, {
     state: { choice: "pi-openai", available: false,
-      profiles: [{ id: "pi-openai", saved: false, firstCallCents: 8 }],
+      profiles: [{ id: "pi-openai", saved: false }],
       images: [{ id: "pi", name: "Pi", group: "pi", bytes: 52576256, have: 0, installed: false }] },
     onSaved: () => {},
   }));
@@ -206,7 +218,7 @@ describe("Antigravity business: what the row shows after a refusal (R16-3)", () 
 });
 
 import { notSignedInLine } from "./PaidAgentRow.js";
-import { PLAN_CALL_LINE, PLAN_MIN_CENTS } from "../../../../shared/codexPlanMinimum.js";
+import { startingModels } from "../../../../shared/paidModels.js";
 describe("a refused own login in Settings > Market (0.1.25: the sign-in from here moved to 0.1.26)", () => {
   it("names the program to sign in with, and what happens then, for the saved choice and for one not saved", () => {
     expect(notSignedInLine("codex-plan", true)).toBe("Paid jobs could not use your saved Codex login. Open Codex and sign in. If Codex is not installed, install it first. Then pick another agent here, then the ChatGPT plan again.");
@@ -229,19 +241,18 @@ describe("a refused own login in Settings > Market (0.1.25: the sign-in from her
     expect(row).not.toMatch(/outsideAgentSignIn|onOutsideSignInChanged|outsideAgentsSignIn|Sign in to \{/);
   });
 
-  it("says the plan's least call as the room admits it", () => {
-    const row = readFileSync(join(__dirname, "PaidAgentRow.tsx"), "utf8");
-    expect(row).toContain("{PLAN_CALL_LINE}");
-    expect(row).not.toContain("$0.78");
-    expect(PLAN_MIN_CENTS).toBe(5);
-    expect(PLAN_CALL_LINE).toBe("Each call needs at least $0.05 of model allowance.");
+  it("says what a job has to leave for the plan's chosen model, as the wallet admits it", () => {
+    const row = renderToStaticMarkup(createElement(PaidAgentRow, { onSaved: () => {},
+      state: { choice: "codex-plan", available: true, codexAvailable: true, chatgptConfigured: true, model: startingModels["codex-plan"] } }));
+    if (!CODEX_PLAN_PAID_JOBS) return expect(row).not.toContain("USDC");
+    expect(row).toContain("A job has to leave at least 0.01 USDC for the model. A job may take up to 13 minutes.");
   });
 });
 
 it("offers the dsh room and its existing login without a second sign-in", () => {
   const row = (installed: boolean, unavailable?: string) => renderToStaticMarkup(createElement(PaidAgentRow, {
-    state: { choice: "dsh", available: false,
-      profiles: [{ id: "dsh", saved: false, firstCallCents: 16, ...(unavailable ? { unavailable } : { own: "Uses your dsh login." }) }],
+    state: { choice: "dsh", available: false, model: startingModels.dsh,
+      profiles: [{ id: "dsh", saved: false, ...(unavailable ? { unavailable } : { own: "Uses your dsh login." }) }],
       images: [{ id: "dsh", name: "DeepSeek Harness", group: "dsh", installed, bytes: 146255872, have: 0 }] },
     onSaved: () => {},
   }));
@@ -249,7 +260,9 @@ it("offers the dsh room and its existing login without a second sign-in", () => 
   expect(row(false)).toContain("Download room (139 MB)");
   expect(row(false)).toContain("Paid jobs use your dsh login on this computer.");
   expect(row(true)).toContain("Uses your dsh login.");
-  expect(row(true)).toContain("$0.16");
+  expect(row(true)).toContain("DeepSeek V4.1 Flash");
+  expect(row(true)).toContain("A job has to leave at least 0.10 USDC for the model.");
+  expect(row(false)).not.toContain("USDC");
   const missing = row(true, "Check dsh.");
   expect(missing).toContain("Check dsh.");
   for (const html of [row(true), missing]) expect(html).not.toMatch(/password|Replace login|Save login|Check again/);

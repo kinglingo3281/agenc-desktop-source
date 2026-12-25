@@ -7,6 +7,7 @@ import {
   type ProviderMeta,
 } from "../providerCatalog.js";
 import { ensureZeroDataRetentionDefault, parseStoredSwitch } from "../zeroDataRetentionDefault.js";
+import { markLiveModelsStale } from "../liveModelCache.js";
 
 /**
  * One row per cloud provider card: "Zero data retention". A switch appears
@@ -14,7 +15,8 @@ import { ensureZeroDataRetentionDefault, parseStoredSwitch } from "../zeroDataRe
  * (`providers.openrouter.zero_data_retention`). Every other provider shows
  * its state as words instead of a control nobody can use: "always on" where
  * the provider never keeps prompts, "set on the provider's console" where it
- * is an account-level grant, "not offered" where there is none. The policy
+ * is an account-level grant, "depends on the model" where the provider keeps
+ * nothing for some models only (Venice), "not offered" where there is none. The policy
  * sits in the row's tooltip and behind Details, not in the card. Local
  * servers get no row: nothing leaves the machine.
  */
@@ -63,6 +65,8 @@ export function ProviderRetentionLine({
     try {
       await window.agenc.configSet(configKey, next ? "true" : "false");
       setEnabled(next);
+      // The model lists mark the models OpenRouter refuses while it is on.
+      markLiveModelsStale(meta.id);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -129,6 +133,8 @@ export function retentionStateText(retention: Pick<DataRetentionMeta, "kind">): 
       return "always on";
     case "account":
       return "set on the provider's console";
+    case "model":
+      return "depends on the model";
     case "toggle":
       return "";
     default:
@@ -149,6 +155,8 @@ export function retentionSwitchLabel(
       return `${base}: always on, the provider never keeps prompts`;
     case "account":
       return `${base}: not settable here, granted per account on the provider's console`;
+    case "model":
+      return `${base}: depends on the model, the provider keeps nothing for some models only`;
     default:
       return `${base}: not offered by this provider`;
   }

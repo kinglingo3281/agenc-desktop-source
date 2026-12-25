@@ -4598,6 +4598,59 @@ html.theme-dark .select-menu {
   box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
 }
 
+/* A long list: the field stays, the entries scroll under it. */
+.select-menu.has-search {
+  display: flex;
+  flex-direction: column;
+  max-height: 340px;
+  padding-top: 0;
+  overflow: hidden;
+}
+
+.select-search {
+  flex: none;
+  width: 100%;
+  padding: 10px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-attached);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  letter-spacing: -0.08px;
+  appearance: none;
+}
+
+/* Its line gets stronger instead of a box around it. */
+html:root .select-menu .select-search:is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+  border-bottom-color: var(--text-secondary);
+}
+
+.select-search::-webkit-search-cancel-button {
+  display: none;
+}
+
+.select-search::placeholder {
+  color: var(--text-secondary);
+}
+
+.select-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding-top: 4px;
+  overflow: hidden auto;
+}
+
+.select-none {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
 .select-option {
   display: flex;
   align-items: center;
@@ -9206,6 +9259,12 @@ html.theme-dark *:hover::-webkit-scrollbar-thumb {
   white-space: nowrap;
 }
 
+/* The sentence says why the button is there, so it is read whole. */
+.session-notice.with-action .session-notice-text {
+  white-space: normal;
+  line-height: 1.4;
+}
+
 .session-notice .btn-secondary {
   flex: none;
   padding: 3px 10px;
@@ -12304,6 +12363,14 @@ html.theme-glass .git-row {
 .mp-row-label { display: flex; flex-direction: column; min-width: 0; }
 .mp-row-app-tools { color: var(--text-secondary); font-size: 11px; line-height: 1.35; }
 
+/* A model no chat can run on (openRouterRows.ts): listed with its reason,
+   never picked. The name steps back; the reason stays readable. */
+.mp-row.blocked { cursor: default; }
+.mp-row.blocked:hover { background: none; }
+.mp-row.blocked:active { transform: none; }
+.mp-row.blocked .mp-row-name { color: var(--text-secondary); }
+.mp-row-reason { color: var(--text-secondary); font-size: 11px; line-height: 1.35; white-space: normal; }
+
 .mp-row .spacer { flex: 1; }
 
 .mp-tag {
@@ -12316,6 +12383,9 @@ html.theme-glass .git-row {
 }
 
 .mp-tag.live { color: #3fb950; }
+
+/* What stops a row: the one chip in the row's full text colour. */
+.mp-tag.block { color: var(--text); }
 
 /* Weights resident in memory: the one row that will answer immediately.
    A local server holds one model at a time, so this is the difference
@@ -13391,6 +13461,19 @@ html.theme-dark .tcore {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+/* A model no chat can run on: its tags say what stops it, its title why. */
+.mep-sub-item.blocked {
+  cursor: default;
+}
+
+.mep-sub-item.blocked:hover {
+  background: none;
+}
+
+.mep-sub-item.blocked .mep-sub-title {
+  color: var(--text-secondary);
 }
 
 .mep-sub-check {

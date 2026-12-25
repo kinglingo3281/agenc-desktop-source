@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 it("paidAgentState never touches a host login", () => {
   const source = readFileSync(join(__dirname, "marketBoot.ts"), "utf8");
   const start = source.indexOf("    paidAgentState: () => {");
-  const end = source.indexOf("    setPaidAgent: async", start);
+  const end = source.indexOf("    setPaidAgent: ", start);
   expect(start).toBeGreaterThan(0);
   const body = source.slice(start, end);
   for (const forbidden of ["logins.", ".current(", ".renew(", "renewHost", "hostSession", "refreshAgy", "agyProject", "fetch("])

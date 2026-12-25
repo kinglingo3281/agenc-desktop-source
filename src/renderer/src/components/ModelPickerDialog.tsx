@@ -15,6 +15,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { catalogEfforts, catalogVision } from "../modelCatalog.js";
 import { modelAppToolNote } from "../modelAppToolAvailability.js";
+import { openRouterRowFacts, type PickerRowFacts } from "../openRouterRows.js";
+import { notKnownYet } from "../liveModels.js";
 import { useBrowserSuspension } from "../useBrowserSuspension.js";
 import type { LocalModelDetail } from "../../../shared/types.js";
 
@@ -152,6 +154,18 @@ export function ModelPickerDialog({
   }, [models, modelNeedle]);
   const exactMatch = models.some((model) => model.id === query.trim());
   const customId = provOpen ? "" : query.trim();
+  // OpenRouter rows carry Core's tags, and a row no chat can run on is listed
+  // with its reason but cannot be picked (openRouterRows.ts).
+  const factsById = useMemo(() => {
+    const facts = new Map<string, PickerRowFacts>();
+    for (const model of models) {
+      const known = openRouterRowFacts(providerId, model);
+      if (known !== null) facts.set(model.id, known);
+    }
+    return facts;
+  }, [models, providerId]);
+  const blocked = (model: PickerModel): boolean =>
+    (factsById.get(model.id)?.blocks.length ?? 0) > 0;
 
   const providerNeedle = provOpen ? needle : "";
   const rankedProviders = useMemo(() => {
@@ -263,10 +277,13 @@ export function ModelPickerDialog({
               if (first !== undefined) pickProvider(first.id);
               return;
             }
-            const first = filtered[0];
+            // The best match that can hold a chat; a blocked row only says why.
+            const first = filtered.find((model) => !blocked(model));
             if (first !== undefined) {
               onPick(first.id);
               close();
+            } else if (filtered.length > 0) {
+              return;
             } else if (allowCustom && customId.length > 0) {
               onPick(customId);
               close();
@@ -344,21 +361,28 @@ export function ModelPickerDialog({
             const isPinned = (pinned ?? []).includes(model.id);
             const pinFull = (pinned ?? []).length >= (pinLimit ?? 7);
             const appToolNote = modelAppToolNote(providerId, model.id);
+            const facts = factsById.get(model.id);
+            const block = facts?.blocks[0];
+            const unknown = facts === undefined ? notKnownYet(providerId, model.id, model.detail) : null;
             return (
               <button
                 key={model.id}
-                className={`mp-row${model.id === current ? " selected" : ""}${matched ? " match" : ""}${dimmed ? " dim" : ""}`}
+                className={`mp-row${model.id === current ? " selected" : ""}${matched ? " match" : ""}${dimmed ? " dim" : ""}${block !== undefined ? " blocked" : ""}`}
                 style={index < 14 ? { animationDelay: `${index * 18}ms` } : undefined}
+                {...(block !== undefined ? { disabled: true, title: block.reason } : {})}
                 onClick={() => {
+                  if (block !== undefined) return;
                   onPick(model.id);
                   close();
                 }}
               >
                 <span className="mp-row-label"><span className="mp-row-name">{model.label}</span>
                   {appToolNote && <small className="mp-row-app-tools">{appToolNote}</small>}
+                  {unknown !== null && <small className="mp-row-app-tools">{unknown}</small>}
+                  {block !== undefined && <small className="mp-row-reason">{block.reason}</small>}
                 </span>
                 <span className="spacer" />
-                {onTogglePin !== undefined && (
+                {onTogglePin !== undefined && block === undefined && (
                   <span
                     role="button"
                     tabIndex={0}
@@ -423,7 +447,16 @@ export function ModelPickerDialog({
                 {efforts !== null && efforts.levels.length > 0 && (
                   <span className="mp-tag">effort</span>
                 )}
-                {vision === true && <span className="mp-tag">vision</span>}
+                {facts === undefined
+                  ? vision === true && <span className="mp-tag">vision</span>
+                  : <>
+                      {facts.blocks.map((entry) => (
+                        <span key={entry.tag} className="mp-tag block" title={entry.reason}>{entry.tag}</span>
+                      ))}
+                      {facts.tags.filter((tag) => !facts.blocks.some((entry) => entry.tag === tag)).map((tag) => (
+                        <span key={tag} className="mp-tag">{tag}</span>
+                      ))}
+                    </>}
                 {model.id === current && (
                   <svg viewBox="0 0 16 16" width="13" height="13" className="mp-check">
                     <path

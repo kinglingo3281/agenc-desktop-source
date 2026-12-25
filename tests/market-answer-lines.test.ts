@@ -18,7 +18,7 @@ import type { WalletClient } from "../src/vendor/agenc-wallet/socket-client.js";
 import type { ApprovalView, EarnFundingQuote, JobView, Money, WorkerJobView, WorkerQuote } from "../src/vendor/agenc-wallet/types.js";
 import type { MarketOfferAsk } from "../src/shared/market.js";
 import { MarketCallBook } from "../src/main/market/marketCalls.js";
-import { MARKET_TOOL_GUIDANCE, MARKET_TOOL_INSTRUCTIONS, MARKET_TOOL_POINTER, registerMarketTools, type MarketToolHost } from "../src/main/market/marketTools.js";
+import { MARKET_OFFER_TOOL, MARKET_TOOL_GUIDANCE, MARKET_TOOL_INSTRUCTIONS, MARKET_TOOL_POINTER, registerMarketTools, type MarketToolHost } from "../src/main/market/marketTools.js";
 import { approvalFigures, offerFigures, setupFigures, type FigureLine } from "../src/main/market/answerFigures.js";
 import { workFigures } from "../src/main/market/workFigures.js";
 import { WORK_CARD_WORDS, WorkAnswers } from "../src/main/market/workAnswers.js";
@@ -273,7 +273,7 @@ describe("what an agent says while a card waits stays true after any answer (rt1
   it("the instructions tell it what to say, and to say no waiting and promise no later check", () => {
     const texts = { pointer: MARKET_TOOL_POINTER, instructions: MARKET_TOOL_INSTRUCTIONS, offline: OFFLINE.instructions, ...MARKET_TOOL_GUIDANCE };
     for (const [who, text] of Object.entries(texts)) for (const stale of STALE) expect(text, `${who} ${stale}`).not.toMatch(stale);
-    for (const text of [MARKET_TOOL_POINTER, MARKET_TOOL_INSTRUCTIONS, OFFLINE.instructions, MARKET_TOOL_GUIDANCE.market_post, MARKET_TOOL_GUIDANCE.market_offer]) {
+    for (const text of [MARKET_TOOL_INSTRUCTIONS, OFFLINE.instructions, MARKET_TOOL_GUIDANCE.market_post, MARKET_OFFER_TOOL.description]) {
       expect(text).toContain("Say what you asked for and give its figures. Direct the user to Waiting for you in Market.");
       expect(text).toContain("Never call the card or what it asks for waiting, pending, not live or not posted yet");
       expect(text).toContain("Never promise to check, list or follow up once they answer");
@@ -301,7 +301,7 @@ describe("what an agent says while a card waits stays true after any answer (rt1
   });
 
   it("only mentions a second copy conditionally and never promises one to outside agents", () => {
-    for (const text of [MARKET_TOOL_POINTER, MARKET_TOOL_INSTRUCTIONS, OFFLINE.instructions, MARKET_TOOL_GUIDANCE.market_work]) {
+    for (const text of [MARKET_TOOL_INSTRUCTIONS, OFFLINE.instructions, MARKET_TOOL_GUIDANCE.market_work]) {
       expect(text).toContain("If the card also appears in chat, they can answer it there.");
       expect(text).not.toMatch(/card (?:is )?in this chat|will show here|never tell them to open Market/);
     }
@@ -322,7 +322,9 @@ describe("what an agent says while a card waits stays true after any answer (rt1
 
 describe("Market asks for plain sentences without long dashes (rt14-c)", () => {
   it("in every instruction an agent reads", () => {
-    for (const text of [MARKET_TOOL_POINTER, MARKET_TOOL_INSTRUCTIONS, OFFLINE.instructions, ...Object.values(MARKET_TOOL_GUIDANCE).filter((text) => /card/.test(text))]) {
+    expect(MARKET_TOOL_POINTER).not.toMatch(/[—–]/);
+    for (const text of [MARKET_TOOL_INSTRUCTIONS, OFFLINE.instructions, MARKET_OFFER_TOOL.description, ...Object.entries(MARKET_TOOL_GUIDANCE)
+      .filter(([name, text]) => name !== "market_offer" && /card/.test(text)).map(([, text]) => text)]) {
       expect(text).toContain("short plain sentences, without long dashes");
       expect(text).not.toMatch(/[—–]/);
     }

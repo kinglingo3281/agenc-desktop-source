@@ -124,7 +124,7 @@ async function standIn(socketPath: string, options: {
             agents: [{ id: "agent_1", name: "My assistant", scope: null, earn: { enabled: true, state } }],
             earning: options.earning,
             ...(options.acpUpgrade ? {capabilities:[EARN_FINISHING,"job-terms","job-spend-quotes","contests","service-discovery-v1","chosen-work","delivery-review-v4",
-              ...(options.running ? [] : ["room-acp-admission-v2"])]} : options.selling ? { capabilities: [EARN_FINISHING, ...(options.running ? [] : ["job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work"]),
+              ...(options.running ? [] : ["room-model-admission-v1"])]} : options.selling ? { capabilities: [EARN_FINISHING, ...(options.running ? [] : ["job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work"]),
               ...(options.running ? (options.proposalWallet ? ["delivery-review-v3"] : []) : ["delivery-review-v4"])] } : {}),
           },
         });
@@ -381,22 +381,24 @@ describe("a wallet an earlier build left running", () => {
 });
 
 
-it("schedules an idle update when the first ACP choice reaches a resident Core wallet", async () => {
+it.each([["grok", "fixture-only-key"], ["claude-code", undefined], ["codex-api", "fixture-only-key"]] as const)("schedules an idle update when a first choice of %s reaches a wallet that does not know the model's price", async (agent, key) => {
   let busy = true;
   const test = await background({network:"sandbox", state:()=>busy ? "busy" : "idle", earning:"off", acpUpgrade:true});
-  expect((await test.host.setPaidAgent("grok", "fixture-only-key")).ok).toBe(false);
+  await test.host.ensureStarted();
+  expect(await test.host.setPaidAgent(agent, key)).toMatchObject({ ok: false, message: "This agent's room needs a Market update. Market updates itself when paid jobs are idle." });
   expect(test.saved).toEqual([]);
   expect(test.stops()).toBe(0);
   busy = false;
   await until(()=>test.builds.some(b=>b.calls.some(([method])=>method === "overview")), "fresh wallet handshake");
   expect(test.stops()).toBe(1);
-  expect((await test.host.setPaidAgent("grok", "fixture-only-key")).ok).toBe(true);
-  expect(test.saved).toEqual(["grok"]);
+  expect((await test.host.setPaidAgent(agent, key)).ok).toBe(true);
+  expect(test.saved).toEqual([agent]);
 });
 
 it("tells Settings when a save failed because the own login was refused, and not for any other failure", async () => {
   const fail = async (error: Error) => {
-    const test = await background({network:"sandbox", state:()=>"idle", earning:"off", setPaidAgent: () => { throw error; }});
+    // A wallet of this version: one that does not know the chosen model's price is replaced first (below).
+    const test = await background({network:"sandbox", state:()=>"idle", earning:"off", left:false, acpUpgrade:true, setPaidAgent: () => { throw error; }});
     return test.host.setPaidAgent("claude-code", undefined);
   };
   const refused = await fail(new LoginRefused("Sign in to Claude Code again."));

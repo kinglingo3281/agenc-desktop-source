@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   MarketEarningState,
   MarketNetwork,
@@ -6,7 +7,8 @@ import type {
   WorkerSetupCard,
 } from "../../shared/market.js";
 import { setupCardId } from "../../shared/market.js";
-import { CODEX_PLAN_UNAVAILABLE, paidJobsOff } from "../../shared/paidAgent.js";
+import { CODEX_PLAN_UNAVAILABLE, paidJobsOff, type NamedPaidModel } from "../../shared/paidAgent.js";
+import type { PaidModelChoice } from "../../shared/paidModels.js";
 import type { PaidRoomAgent } from "../../shared/paidRoomAgents.js";
 import type {
   AgentView,
@@ -28,8 +30,10 @@ interface WorkerSetupHost {
     paid?: PaidSetupPlan,
   ): Promise<string | null>;
   finishRoom(id: string, committed: boolean): Promise<void>;
-  /** What choosing this agent for paid jobs takes now, read from what Settings shows (never a login). */
-  paidPlan?(agent: PaidRoomAgent): PaidSetupPlan;
+  /** What choosing this agent for paid jobs, with this model, takes now, read from what Settings shows (never a login). */
+  paidPlan?(agent: PaidRoomAgent, model?: PaidModelChoice): PaidSetupPlan;
+  /** The model and effort the person named, as a choice for this agent. Throws with the ones there are. */
+  paidModel?(agent: PaidRoomAgent, said: NamedPaidModel): Promise<PaidModelChoice>;
   /** The agent's room and the agent for paid jobs, the steps Settings > Market has by hand (a card with no funding). */
   preparePaid?(id: string, paid: PaidSetupPlan, signal: AbortSignal, current: () => boolean): Promise<string | null>;
   /** Whether the agent's own sign-in helps after the last refusal of this setup. */
@@ -56,6 +60,10 @@ function plan(state: MarketEarningState): MarketOfferRoomSetup {
 
 const FIGURES_CHANGED =
   "The funding figures changed while the job room was prepared, so nothing was sent. Review the new figures and approve again.";
+
+/** The model's provider changed what it costs or takes while the card waited. */
+const MODEL_FIGURES_CHANGED =
+  "The figures for this model changed after the card was made, so nothing was done. Review the new figures and approve again.";
 
 /** A funding quote that did not come within `FUNDING_QUOTE_MS`: it moves nothing, and nothing was sent. */
 export const SETUP_QUOTE_LATE =
@@ -93,6 +101,9 @@ export function setupHalted(setup: "service" | "worker"): string {
     ? "Worker setup stopped. Nothing was sent."
     : "Service setup stopped. The service was not published.";
 }
+
+/** A model or an effort for paid jobs with no agent it could be for. */
+const MODEL_OF_WHOM = "Name the agent for paid jobs with its model and effort. AgenC's own paid jobs use the default model of Settings > Providers, and their effort is in Settings > Market.";
 
 /** A sentence that ends with a full stop, so another can follow it. */
 function stop(message: string): string {
@@ -154,14 +165,20 @@ export class WorkerSetupController {
     return [...this.cards.values()].map((card) => structuredClone(card));
   }
 
-  async request(agentId: string, paidAgent?: PaidRoomAgent) {
+  /** `said`: the model and effort the person named, for `named` or else for the agent that does the paid jobs now. */
+  async request(agentId: string, named?: PaidRoomAgent, said?: NamedPaidModel) {
+    const chosen = this.host.room().paidAgent?.choice;
     // An agent for paid jobs that takes none in this version, named here or already chosen in Settings, gets no card:
     // the same words as Settings (`paidJobsOff`). Naming another agent sets that one up instead.
-    if (paidJobsOff(paidAgent ?? this.host.room().paidAgent?.choice)) throw new Error(CODEX_PLAN_UNAVAILABLE);
+    if (paidJobsOff(named ?? chosen)) throw new Error(CODEX_PLAN_UNAVAILABLE);
+    const paidAgent = named ?? (said === undefined || chosen === "core" ? undefined : chosen);
+    if (said !== undefined && (paidAgent === undefined || !this.host.paidModel)) throw new Error(MODEL_OF_WHOM);
+    const model = said === undefined ? undefined : await this.host.paidModel!(paidAgent!, said);
     const previous = this.pending().find((card) => card.agentId === agentId);
     if (previous) {
-      // A card for another agent for paid jobs is replaced, unless its yes is being carried out.
-      if (paidAgent === undefined || previous.paid?.agent === paidAgent) return previous;
+      // A card for another agent or model for paid jobs is replaced, unless its yes is being carried out.
+      if (paidAgent === undefined || (previous.paid?.agent === paidAgent &&
+          (model === undefined || JSON.stringify(previous.paid.model) === JSON.stringify(this.paidPlanOf(paidAgent, model).model)))) return previous;
       if (this.running.has(setupCardId(previous))) return previous;
       this.cards.delete(setupCardId(previous));
       this.host.changed(setupCardId(previous));
@@ -169,7 +186,7 @@ export class WorkerSetupController {
     const network = this.host.network();
     const agent = await this.host.agent(agentId);
     if (agent.id !== agentId) throw new Error("Select an agent with earning switched off.");
-    const paid = paidAgent === undefined ? undefined : this.paidPlanOf(paidAgent);
+    const paid = paidAgent === undefined ? undefined : this.paidPlanOf(paidAgent, model);
     if (agent.earn.retired || (agent.earn.enabled && paid === undefined))
       // Earns on already, or retired: the same one step list gives, never a refusal that sends it back to list.
       throw new Error(workerNextStep(agent, this.host.room()) ?? `${agent.name} is already set up to take work. Call market_work with action list; when no job fits, market_open_tasks shows what is open.`);
@@ -179,11 +196,12 @@ export class WorkerSetupController {
       if (state.environment === "off" || state.environment === "own-jobs")
         throw new Error("This device only permits its own jobs.");
       if (!state.room.available && !state.room.canDownload) throw new Error(state.room.reason);
-      if (!paid.blocked && !paid.choose && !paid.roomMissing)
-        throw new Error(`${paid.name} is already the agent for paid jobs, and its room is installed. Nothing more to set up.`);
-      const id = `paid:${agentId}:${paid.agent}`;
-      const existing = this.cards.get(id);
-      if (existing) return structuredClone(existing);
+      if (!paid.blocked && !paid.choose && !paid.roomMissing && !paid.model)
+        throw new Error([`${paid.name} is already the agent for paid jobs, and its room is installed. Nothing more to set up.`, state.paidJobModel].filter(Boolean).join(" "));
+      const existing = this.pending().find((card) => card.agentId === agentId);
+      if (existing) return existing;
+      // Every card has an id of its own: a yes is for the card that was shown, never for one that took its place.
+      const id = `paid:${agentId}:${paid.agent}:${randomUUID()}`;
       const card: WorkerSetupCard = { agentId, name: agent.name, recipient: agent.address, network, room: { downloadBytes: 0, switchOn: false }, paid, funding: null, id };
       this.cards.set(id, card);
       this.host.changed(id);
@@ -232,9 +250,9 @@ export class WorkerSetupController {
     }
   }
 
-  private paidPlanOf(agent: PaidRoomAgent): PaidSetupPlan {
+  private paidPlanOf(agent: PaidRoomAgent, model?: PaidModelChoice): PaidSetupPlan {
     if (!this.host.paidPlan) throw new Error("Paid job agents are set up in Settings > Market.");
-    return this.host.paidPlan(agent);
+    return this.host.paidPlan(agent, model);
   }
 
   /** The one next step for this agent when `market_work list` was refused (`workerNextStep`), or null. */
@@ -256,6 +274,17 @@ export class WorkerSetupController {
       this.refused.delete(id);
       this.host.changed(id);
       return { approved: false };
+    }
+    const shown = card.paid?.model;
+    if (shown !== undefined && this.host.paidModel) {
+      // A yes is for the figures on its card. OpenCode's and Nous's lists can change them while it waits.
+      const now = await this.host.paidModel(card.paid!.agent, { model: shown.model.id, ...(shown.effort !== undefined && { effort: shown.effort }) });
+      // Answered or replaced meanwhile. Nothing may wait between this and the step that notes the card as running.
+      if (!this.cards.has(id) || this.running.has(id)) throw new Error("Refresh the worker setup request.");
+      if (JSON.stringify(now) !== JSON.stringify(shown)) {
+        this.replaceModel(id, card, now);
+        throw new Error(MODEL_FIGURES_CHANGED);
+      }
     }
     if (card.funding === null) return this.decidePaidOnly(id, card);
     const funding = card.funding;
@@ -302,7 +331,7 @@ export class WorkerSetupController {
           problem ?? "Worker setup expired. Review a new request.",
         );
       const now = this.host.now ?? Date.now;
-      let quoteId = id;
+      let quoteId = funding.quoteId;
       if (now() >= funding.expiresAt || this.refused.has(id)) {
         // The approved quote ended while the room was downloaded and tested. It
         // is never sent. The wallet is asked again: only the very same figures
@@ -313,7 +342,7 @@ export class WorkerSetupController {
           fresh.agentId !== card.agentId ||
           !fresh.confirmAction ||
           fresh.offerPrice !== null ||
-          fresh.quoteId === id ||
+          fresh.quoteId === funding.quoteId ||
           now() >= fresh.expiresAt
         )
           throw new Error("Worker setup expired. Review a new request.");
@@ -367,11 +396,20 @@ export class WorkerSetupController {
     }
   }
 
+  /** The same card with the model's figures of now takes this one's place, for a yes of its own. */
+  private replaceModel(id: string, card: WorkerSetupCard, model: PaidModelChoice) {
+    const next = `paid:${card.agentId}:${card.paid!.agent}:${randomUUID()}`;
+    this.cards.delete(id);
+    if (this.refused.delete(id)) this.refused.add(next);
+    this.cards.set(next, { ...card, id: next, paid: { ...card.paid!, model }, problem: MODEL_FIGURES_CHANGED });
+    this.host.changed(next);
+  }
+
   /** A step the card did not show is a new yes: the agent changed in Settings, a room appeared or went, a key went. */
   private paidChanged(card: WorkerSetupCard): string | null {
     const shown = card.paid;
     if (shown === undefined) return null;
-    const now = this.paidPlanOf(shown.agent);
+    const now = this.paidPlanOf(shown.agent, shown.model);
     if (shown.blocked !== undefined) return now.blocked !== undefined ? now.blocked : "Room setup changed. Decline this request and review a new one.";
     if (now.blocked !== undefined) return now.blocked;
     if ((now.choose && !shown.choose) || (now.roomMissing && !shown.roomMissing) || (now.roomMissing && now.roomBytes > shown.roomBytes) || now.uses !== shown.uses)
@@ -419,7 +457,7 @@ export class WorkerSetupController {
         this.pending().some((row) => row.agentId === card.agentId)
       )
         return;
-      const { preparing: _preparing, ...rest } = card;
+      const { preparing: _preparing, id: _id, ...rest } = card;
       this.cards.set(funding.quoteId, {
         ...rest,
         room: plan(this.host.room()),

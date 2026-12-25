@@ -189,8 +189,14 @@ describe("the harness routes", () => {
     }
     expect(read).not.toHaveBeenCalled();
   });
-  it("limit Antigravity business to the Vertex model route and UserInfo", () => {
+  it("limit Antigravity business to the Vertex routes of the models a seller can choose, and UserInfo", () => {
     const project = "my-project-123";
+    const model = (name: string) => `https://aiplatform.googleapis.com/v1/projects/${project}/locations/global/publishers/google/models/${name}`;
+    for (const name of ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"]) for (const ask of ["generateContent", "streamGenerateContent?alt=sse", "countTokens"])
+      expect(routeAllowed(AGY_BUSINESS_ROUTES, model(name) + ":" + ask, "POST"), name + ask).toBe(true);
+    for (const other of ["gemini-3x8-flash:generateContent", "gemini-4-carbon-x:generateContent", "gemini-4-carbon:predict", "gemini-4-carbon:generateContent/x", "gemini-3.1-pro-preview:generateContent"])
+      expect(routeAllowed(AGY_BUSINESS_ROUTES, model(other), "POST"), other).toBe(false);
+    expect(routeAllowed(AGY_BUSINESS_ROUTES, model("gemini-4-carbon:generateContent"), "GET")).toBe(false);
     expect(routeAllowed(AGY_BUSINESS_ROUTES, `https://aiplatform.googleapis.com/v1/projects/${project}/locations/global/publishers/google/models/gemini-3.8-flash:generateContent`, "POST")).toBe(true);
     expect(routeAllowed(AGY_BUSINESS_ROUTES, "https://oauth2.googleapis.com/token", "POST")).toBe(false);
     expect(routeAllowed(AGY_BUSINESS_ROUTES, `https://aiplatform.googleapis.com/v1/projects/${project}/locations/global/publishers/google/models/other:generateContent`, "POST")).toBe(false);

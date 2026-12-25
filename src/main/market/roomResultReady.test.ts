@@ -185,6 +185,33 @@ describe("a room result that is ready asks for its Submit card by itself (rt14-a
     watch.dispose();
   });
 
+  it("offers the result of a job that may take two hours within two minutes, with no more reads than any other", async () => {
+    const MINUTE = 60_000, jobMs = vi.fn(() => 120 * MINUTE);
+    const run = async (readyAt: number, long: boolean) => {
+      const state = { held: { task: "task1", canSubmit: false }, pending: [] as ReturnType<typeof quote>[], earn: { state: "working", enabled: true } };
+      const { call, calls } = wallet(state);
+      let clock = 1_000_000, offered = 0;
+      const watch = createRoomResultWatch({ call, cards: new ChatCards(), answers: new WorkAnswers(), now: () => clock, everyMs: 3_600_000, ...(long && { jobMs }) });
+      for (let t = 0; t <= 3 * 60 * MINUTE && !offered; t += 20_000) {
+        clock = 1_000_000 + t;
+        state.held.canSubmit = t >= readyAt;
+        await watch.check();
+        if (calls.includes("work.quote")) offered = t;
+      }
+      watch.dispose();
+      return { late: (offered - readyAt) / MINUTE, reads: calls.filter(m => m === "work.list").length };
+    };
+    // A quick job at max effort is noticed as fast as any.
+    expect((await run(10 * MINUTE, true)).late).toBeLessThan(0.5);
+    for (const minutes of [31, 64.5, 99, 119]) {
+      const { late, reads } = await run(minutes * MINUTE, true);
+      expect(late).toBeLessThanOrEqual(2);
+      expect(reads).toBeLessThanOrEqual(ROOM_RESULT_READS);
+    }
+    // Without the longer time it came up to ten minutes late.
+    expect((await run(61 * MINUTE, false)).late).toBeGreaterThan(8);
+  });
+
   it("stays within its budget when the room's self-test keeps failing, working then error every minute (money review 5)", async () => {
     const state = { held: { task: "task1", canSubmit: false }, pending: [] as ReturnType<typeof quote>[], earn: { state: "working", enabled: true } };
     const { call, calls } = wallet(state);

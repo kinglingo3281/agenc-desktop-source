@@ -68,6 +68,15 @@ describe("composer modes", () => {
     expect(stripModePrefixes(`${combined}${userText}`)).toBe(userText);
   });
 
+  it("names each mode's tools exactly, so Core has them in the first request", () => {
+    // Core loads the tools these words name before it builds the request (agenc-core discoverComposerModeTools).
+    const named = (key: string) => [...new Set(modePrefix([key]).match(/\b(?:EnterPlanMode|ExitPlanMode|AskUserQuestion|spawn_agent|TodoWrite)\b/gu))].sort();
+    expect(named("plan")).toEqual(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]);
+    expect(named("swarm")).toEqual(["spawn_agent"]);
+    expect(named("todo")).toEqual(["TodoWrite"]);
+    expect(modePrefix(["goal"])).toBe("");
+  });
+
   it("clears the per-message mode after send while retaining sticky modes", () => {
     // Swarm and Plan are conversation stances. Goal is a one-run request,
     // so a follow-up cannot silently start a new autonomous workflow.

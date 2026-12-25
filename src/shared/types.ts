@@ -74,10 +74,13 @@ export interface AgentInfo {
 }
 
 /**
- * What a local model server knows about a model that its OpenAI-shaped
- * listing cannot express. Three rows that look like duplicate aliases are
- * usually three different quantizations of the same weights, and only one
- * of them is resident in VRAM.
+ * What a provider's live listing knows about a model that a bare id cannot
+ * express. For a local model server: three rows that look like duplicate
+ * aliases are usually three different quantizations of the same weights, and
+ * only one of them is resident in VRAM. For a cloud provider whose listing
+ * says it: what the model takes and costs, so that one Core has no row for
+ * yet can be chosen (renderer/src/liveModels.ts). A field that is not there
+ * was not said.
  */
 export interface LocalModelDetail {
   /** e.g. IQ1_S, Q4_K_M — the size/quality trade-off actually on disk. */
@@ -87,6 +90,35 @@ export interface LocalModelDetail {
   readonly contextWindow?: number;
   readonly publisher?: string;
   readonly vision?: boolean;
+  /** The provider's own name for the model, for a row the catalog does not carry. */
+  readonly label?: string;
+  /** Whether the model takes tools. An AgenC chat sends its tools on every turn. */
+  readonly tools?: boolean;
+  /** The model reasons before it answers. */
+  readonly thinking?: boolean;
+  /** The effort levels it takes. Empty when it has none. */
+  readonly efforts?: readonly string[];
+  readonly defaultEffort?: string;
+  /** The listing names what it costs, which Core counts with. */
+  readonly priced?: boolean;
+  /** Every price the provider lists for it is zero. */
+  readonly free?: boolean;
+  /** The provider's announced end, YYYY-MM-DD. */
+  readonly retiresOn?: string;
+  /** False when the provider serves it only outside chat (OpenRouter's batch API). */
+  readonly chat?: boolean;
+  /**
+   * False when the person's requests ask for zero data retention and no
+   * zero-retention endpoint serves the model, so the provider refuses it.
+   * Absent when that is not checked.
+   */
+  readonly zeroRetention?: boolean;
+}
+
+/** One model of a provider's live listing, and what the listing says about it. */
+export interface ListedModel {
+  readonly model: string;
+  readonly detail: LocalModelDetail;
 }
 
 export interface UsageInfo {
@@ -436,7 +468,7 @@ export interface TranscribeRecordingRequest {
 export interface AttachmentFileInfo {
   readonly exists: boolean;
   readonly size: number;
-  /** Main-process canonical path registered for later bounded reads. */
+  /** Main-process canonical path registered for later bounded reads. A folder's ends in a separator (isFolderPath). */
   readonly approvedPath?: string;
   readonly mimeType?: string;
 }

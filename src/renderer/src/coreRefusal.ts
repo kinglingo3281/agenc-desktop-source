@@ -8,6 +8,7 @@
  * plain; anything else reads as the caller's sentence. The whole text stays in
  * the app log, where the main process records every failed IPC call.
  */
+import { withoutCliCommand } from "../../shared/formerProviders.js";
 import { providerMeta } from "./providerCatalog.js";
 import type { AgentPickFailure } from "./components/AgentPicker.js";
 
@@ -23,10 +24,10 @@ export interface CoreRefusal {
 /** The words of an IPC call's error, without Electron's and the SDK's wrappers. */
 export function refusalWords(error: unknown): string {
   const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  return raw
+  return withoutCliCommand(raw
     .replace(/^Error invoking remote method '[^']+': /, "")
     .replace(/^(?:[A-Za-z]*Error: )+/, "")
-    .trim();
+    .trim());
 }
 
 /**

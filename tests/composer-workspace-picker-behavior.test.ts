@@ -84,6 +84,7 @@ async function runRenderedHarness(): Promise<HarnessResult> {
           import { Composer } from "./src/renderer/src/components/Composer.tsx";
           import "./src/renderer/styles.css";
 
+          window.agenc = { platform: "linux" };
           const actions = [];
           let currentWorkspace = "/workspaces/desktop";
 

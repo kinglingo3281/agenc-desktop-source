@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
+import { startingModels } from "../../../../shared/paidModels.js";
 import { eventsWire, liteWire } from "../../../../../tests/fixtures/codex-room/provider.js";
 import { instructionsItem, planToken, roomEvents, roomRequest } from "../../../../../tests/fixtures/codex-room/liteRoom.js";
 import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
@@ -103,7 +104,7 @@ async function planJob(answers: (() => Response)[]) {
   try {
     const outcome = await runRoomAgent({ roomDir: join(root, "agent_1"), agencCommand: "room-agent", seconds: 60, assetsDir: root, env: {},
       request: "Write a welcome file.", payCents: 23, claimSpend: roomClaim(join(root, "wallet"), 23, 23, "codex-plan"), outboxDir: null,
-      filesPrefix: null, log: () => {}, roomAgent: { id: "codex-plan", token: planToken, model: "gpt-6-luna" } },
+      filesPrefix: null, log: () => {}, roomAgent: { id: "codex-plan", token: planToken, choice: startingModels["codex-plan"] } },
     planToken, { kind: "kvm", qemu: "", bwrap: "" }, assets, monotonicMs() + 60_000);
     return { outcome, sent };
   } finally {
@@ -111,7 +112,8 @@ async function planJob(answers: (() => Response)[]) {
   }
 }
 
-const cost = (input: number, output: number) => (input * 0.75 + output * 4.5) / 1e6;
+// GPT-6 Luna: 0.10 and 0.50 dollars for a million tokens, and a tenth more for a region.
+const cost = (input: number, output: number) => Math.ceil((input * 1_000 + output * 5_000) * 1.1) / 1e10;
 
 it("runs a plan job on gpt-6-luna to its answer: a note and a room_shell call, then the answer, each read as Codex reads it", async () => {
   const { outcome, sent } = await planJob([() => liteWire("call"), () => liteWire("message")]);

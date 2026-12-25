@@ -27,11 +27,7 @@ export function readBusinessGrant(value: string) {
   return grant && grant.expires > Date.now() ? grant : null;
 }
 
-export function vertexModelUrl(project: string) {
+export function vertexModelUrl(project: string, model: string) {
   if (!cloudProject(project)) throw new Error("Invalid Cloud project.");
-  return (
-    "https://aiplatform.googleapis.com/v1/projects/" +
-    project +
-    "/locations/global/publishers/google/models/gemini-3.8-flash"
-  );
+  return "https://aiplatform.googleapis.com/v1/projects/" + project + "/locations/global/publishers/google/models/" + model;
 }

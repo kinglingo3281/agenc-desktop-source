@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
+import { coreModels } from "./helpers/core-model-list.js";
 
 import { PROVIDER_SECRET_ENV_NAMES } from "../src/main/providerEnvOverrides.js";
 
@@ -56,7 +57,10 @@ describe("Meta Model API provider", () => {
     const models = modelsForProvider(META_PROVIDER_ID);
 
     expect(META_DEFAULT_MODEL).toBe("muse-wonder-1.0");
-    expect(models.map((entry) => entry.model)).toEqual([
+    expect(models.map((entry) => entry.model).sort()).toEqual(coreModels(META_PROVIDER_ID));
+    // Desktop's named rows lead, and whatever a newer Core has follows.
+    const named = models.slice(0, META_CHAT_MODELS.length);
+    expect(named.map((entry) => entry.model)).toEqual([
       "muse-wonder-1.0",
       "muse-spark-1.3",
       "muse-ember-1.0",
@@ -66,16 +70,16 @@ describe("Meta Model API provider", () => {
       "muse-spark-1.1",
     ]);
     expect(models[0]?.model).toBe(META_DEFAULT_MODEL);
-    expect(models.map((entry) => entry.label)).toEqual(
+    expect(named.map((entry) => entry.label)).toEqual(
       META_CHAT_MODELS.map((entry) => entry.label),
     );
     expect(
-      models.every(
+      named.every(
         (entry) => entry.contextWindow === META_MODEL_CONTEXT_WINDOW,
       ),
     ).toBe(true);
     expect(
-      models.every(
+      named.every(
         (entry) =>
           JSON.stringify(
             catalogEfforts(entry.model, META_PROVIDER_ID)?.levels,
@@ -84,7 +88,7 @@ describe("Meta Model API provider", () => {
     ).toBe(true);
     // Core registers Wonder's default as high and Ember's as max.
     expect(
-      models.every(
+      named.every(
         (entry) =>
           catalogDefaultEffort(entry.model, META_PROVIDER_ID) ===
           ({ "muse-wonder-1.0": "high", "muse-ember-1.0": "max" }[entry.model] ?? META_DEFAULT_REASONING_EFFORT),
@@ -93,7 +97,7 @@ describe("Meta Model API provider", () => {
     for (const model of ["muse-wonder-1.0", "muse-ember-1.0"]) {
       expect(catalogEfforts(model, META_PROVIDER_ID)?.levels).toEqual(META_SPARK_1_3_REASONING_EFFORTS);
     }
-    expect(models.every((entry) => entry.vision === true)).toBe(true);
+    expect(named.every((entry) => entry.vision === true)).toBe(true);
   });
 
   it("adds max only to the explicitly verified Spark 1.3 model", () => {

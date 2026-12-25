@@ -1,20 +1,25 @@
 import { monotonicMs } from "../claimClock.js";
 import { describe, expect, it, vi } from "vitest";
+import { CLAIM_CALLS } from "../modelCall.js";
 import { createProviderProxy, MODEL, PLACEHOLDER } from "./provider.js";
+import { reviewedModels, usedTicks, startingModels, TICKS_PER_DOLLAR } from "../../../../shared/paidModels.js";
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
+import { answerStream } from "../../../../../tests/fixtures/room-agent/claude-provider.js";
 import { takeClaimReservation } from "./claimSpend.js";
 
 const fake = "fake-host-only-provider-secret";
+let asked = 0;
+/** Another question each time: the same one again gets the same answer, without another call. */
 const question = () => ({
   method: "POST",
   host: "127.0.0.1:18321",
   path: "/v1/messages?beta=true",
   authorization: "Bearer " + PLACEHOLDER,
-  body: { model: MODEL, max_tokens: 32, messages: [{ role: "user", content: "Summarize the notes." }] },
+  body: { model: MODEL, max_tokens: 32, messages: [{ role: "user", content: "Summarize the notes. Part " + ++asked }] },
 });
 const reply = {
   id: "msg_local",
@@ -26,10 +31,15 @@ const reply = {
   stop_sequence: null,
   usage: { input_tokens: 10, output_tokens: 4 },
 };
-function setup(result = reply, cents = 10) {
-  const fetcher = vi.fn<typeof fetch>(async (url) =>
-    Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 10 } : result),
-  );
+/** The provider's free count, or its answer as a stream. */
+type Whole = Record<string, unknown> & { content?: (Record<string, unknown> & { type: string })[]; stop_reason?: string };
+const answers = (url: unknown, message: Whole | (() => Whole), input_tokens = 10) => {
+  if (String(url).endsWith("count_tokens")) return Response.json({ input_tokens });
+  const whole = typeof message === "function" ? message() : message;
+  return new Response(answerStream({ ...whole, ...(whole.stop_reason === "end_turn" && whole.content?.some(b => b.type === "tool_use") && { stop_reason: "tool_use" }) }));
+};
+function setup(result: Whole = reply, cents = 10) {
+  const fetcher = vi.fn<typeof fetch>(async (url) => answers(url, result));
   const abort = new AbortController();
   return { fetcher, abort, proxy: createProviderProxy(fake, cents, abort.signal, fetcher) };
 }
@@ -39,8 +49,7 @@ it.each([false, true])("withholds wrapped encodings and a bearer completed in a 
     const wrap = (value: string) => value.match(/.{1,6}/g)!.join(" \r\n");
     for (const parts of [[wrap(encoded)], [encoded.slice(0, 12), wrap(encoded.slice(12))]]) {
       let index = 0;
-      const send = async (url: unknown) => Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 5 }
-        : { ...reply, content: [{ type: "text", text: parts[index++] }] });
+      const send = async (url: unknown) => answers(url, () => ({ ...reply, content: [{ type: "text", text: parts[index++] }] }), 5);
       const proxy = createProviderProxy(fake, 100, new AbortController().signal, send);
       const ask = () => proxy.request({ ...question(), body: { ...question().body, stream } });
       if (parts.length > 1) expect((await ask()).status).toBe(200);
@@ -53,13 +62,12 @@ it.each([false, true])("lets a large reply without the credential through, and s
   const big = "lorem ipsum dolor sit amet ".repeat(8000);
   expect(big.length).toBeGreaterThan(200_000);
   const proxy = createProviderProxy(fake, 100, new AbortController().signal, async url =>
-    Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 2 } : { ...reply, content: [{ type: "text", text: big }] }));
+    answers(url, { ...reply, content: [{ type: "text", text: big }] }, 2));
   expect((await proxy.request({ ...question(), body: { ...question().body, stream } })).status).toBe(200);
   // The reverse-order case still holds after a large harmless reply.
   const parts = [fake.slice(15), big, fake.slice(0, 15)];
   let turn = 0;
-  const send: typeof fetch = async url => Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 2 } :
-    { ...reply, content: [{ type: "text", text: parts[turn++] }] });
+  const send: typeof fetch = async url => answers(url, () => ({ ...reply, content: [{ type: "text", text: parts[turn++] }] }), 2);
   const split = createProviderProxy(fake, 100, new AbortController().signal, send);
   const ask = () => split.request({ ...question(), body: { ...question().body, stream } });
   expect((await ask()).status).toBe(200);
@@ -70,8 +78,7 @@ it.each([false, true])("lets a large reply without the credential through, and s
 it.each([false, true])("withholds a credential whose pieces arrive last part first (stream=%s)", async stream => {
   const parts = [fake.slice(15), fake.slice(0, 15)];
   let turn = 0;
-  const send: typeof fetch = async url => Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 2 } :
-    { ...reply, content: [{ type: "text", text: parts[turn++] }] });
+  const send: typeof fetch = async url => answers(url, () => ({ ...reply, content: [{ type: "text", text: parts[turn++] }] }), 2);
   const proxy = createProviderProxy(fake, 10, new AbortController().signal, send);
   const ask = () => proxy.request({ ...question(), body: { ...question().body, stream } });
   expect((await ask()).status).toBe(200);
@@ -82,9 +89,8 @@ it.each([false, true])("checks independently decoded bytes across replies and fi
   const parts = [Buffer.from(fake.slice(0, 7)).toString("base64"), Buffer.from(fake.slice(7, 15)).toString("hex"),
     Buffer.from(fake.slice(15)).toString("base64url")];
   let turn = 0;
-  const send: typeof fetch = async url => Response.json(String(url).endsWith("count_tokens") ? {input_tokens: 2} :
-    { ...reply, content: ++turn === 1 ? [{type:"text", text:parts[0]}] :
-      [{type:"text", text:parts[1]}, {type:"tool_use",name:"Bash",id:"fixture",input:{description:parts[2]}}] });
+  const send: typeof fetch = async url => answers(url, () => ({ ...reply, content: ++turn === 1 ? [{type:"text", text:parts[0]}] :
+      [{type:"text", text:parts[1]}, {type:"tool_use",name:"Bash",id:"fixture",input:{description:parts[2]}}] }), 2);
   const proxy = createProviderProxy(fake, 10, new AbortController().signal, send);
   const ask = () => proxy.request({...question(),body:{...question().body,stream}});
   expect((await ask()).status).toBe(200);
@@ -121,7 +127,7 @@ it("stops the authenticated request at its monotonic cutoff with a slow host clo
       timedOut=!controller.signal.aborted;
       throw new Error("Stopped.");
     };
-    const proxy=createProviderProxy(fake,2,controller.signal,send,{deadline:now()+40,now});
+    const proxy=createProviderProxy(fake,10,controller.signal,send,{deadline:now()+40,now});
     expect((await proxy.request(question())).status).toBe(502);
     expect(calls).toBe(1);
     expect(timedOut).toBe(true);
@@ -131,11 +137,11 @@ it("stops the authenticated request at its monotonic cutoff with a slow host clo
 it("records zero when a count-only refusal precedes all inference", async () => {
   const root = mkdtempSync(join(tmpdir(), "count-only-"));
   try {
-    const claim = roomClaim(root, 1);
-    const receipt = takeClaimReservation(claim, 1);
+    const claim = roomClaim(root, 5);
+    const receipt = takeClaimReservation(claim, 5);
     try {
       const send = vi.fn(async () => Response.json({input_tokens: 60_000}));
-      const proxy = createProviderProxy(fake, 1, new AbortController().signal, send, {recordUsage:receipt, meter:receipt.meter});
+      const proxy = createProviderProxy(fake, 5, new AbortController().signal, send, {recordUsage:receipt, meter:receipt.meter});
       expect((await proxy.request(question())).status).toBe(502);
       expect(send).toHaveBeenCalledTimes(1);
       expect(JSON.parse(readFileSync(claim.receipt, "utf8"))).toEqual({costUsd:0});
@@ -198,8 +204,8 @@ describe("one room's provider", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
   it("refuses a call that will not fit the reward", async () => {
-    const { proxy, fetcher } = setup(reply, 1);
-    fetcher.mockImplementation(async () => Response.json({ input_tokens: 20_000 }));
+    const { proxy, fetcher } = setup(reply, 5);
+    fetcher.mockImplementation(async () => Response.json({ input_tokens: 60_000 }));
     expect((await proxy.request(question())).status).toBeGreaterThanOrEqual(400);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
@@ -207,14 +213,16 @@ describe("one room's provider", () => {
     for (const status of [301, 401, 403, 500]) {
       const { proxy, fetcher } = setup();
       fetcher.mockResolvedValue(
-        new Response(fake, { status, headers: { location: "https://elsewhere.example/" + fake } }),
+        new Response(fake, { status, headers: { location: "https://elsewhere.example/" + fake, "x-should-retry": "false" } }),
       );
       const answer = await proxy.request(question());
       expect(answer.status).toBe(502);
       expect(JSON.stringify(answer)).not.toContain(fake);
       expect(proxy.loginRefused()).toBe(status === 401 || status === 403);
-      expect(fetcher).toHaveBeenCalledTimes(1);
-      expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe("error");
+      // A refused login ends at the free count, after a 403 once the login's own check says so too. Any other refusal of
+      // the count is asked again as the call itself.
+      expect(fetcher).toHaveBeenCalledTimes(status === 401 ? 1 : 2);
+      expect(fetcher.mock.calls.every(([, init]) => init?.redirect === "error")).toBe(true);
       expect(proxy.finished()).toBe(false);
     }
   });
@@ -237,8 +245,8 @@ describe("one room's provider", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it("sends only approved fields and clamps output before inference", async () => {
-    const { proxy, fetcher } = setup(reply, 1);
+  it("sends only approved fields and as long an answer as the money pays for", async () => {
+    const { proxy, fetcher } = setup(reply, 10);
     const q = question();
     const res = await proxy.request({
       ...q,
@@ -255,36 +263,33 @@ describe("one room's provider", () => {
     expect(new Headers(init?.headers).get("cookie")).toBeNull();
     expect(new Headers(init?.headers).get("x-api-key")).toBeNull();
     const data = JSON.parse(String(init?.body));
-    expect(data.max_tokens).toBeLessThan(2000);
-    expect(data.stream).toBe(false);
+    // What ten cents leave for it at 5.50 dollars a million, when a last answer can still follow. Not the 50,000 the room asked for.
+    expect(data.max_tokens).toBeGreaterThan(6_800);
+    expect(data.max_tokens).toBeLessThan(7_800);
+    expect(data.stream).toBe(true);
     expect(data.metadata).toBeUndefined();
     expect((await setup(reply, 0).proxy.request(q)).status).toBe(403);
   });
 
-  it("enforces the job call limit and the cumulative token limit", async () => {
-    const { proxy, fetcher } = setup();
-    for (let i = 0; i < 64; i++) expect((await proxy.request(question())).status).toBe(200);
-    expect((await proxy.request(question())).status).toBe(403);
-    expect(fetcher).toHaveBeenCalledTimes(128);
-    const big = setup(reply, 100_000);
-    big.fetcher.mockImplementation(async (url) =>
-      Response.json(
-        String(url).endsWith("count_tokens")
-          ? { input_tokens: 400_000 }
-          : { ...reply, usage: { input_tokens: 400_000, output_tokens: 4 } },
-      ),
-    );
-    expect((await big.proxy.request(question())).status).toBe(200);
-    expect((await big.proxy.request(question())).status).toBe(200);
-    expect((await big.proxy.request(question())).status).toBe(502);
-    expect(big.fetcher).toHaveBeenCalledTimes(5);
+  it("goes on past 64 calls and a million tokens, and ends a loop", async () => {
+    const { proxy, fetcher } = setup(reply, 1000);
+    for (let i = 0; i < 70; i++) expect((await proxy.request(question())).status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(70);
+    const choice = { model: reviewedModels.anthropic[1], effort: "low" as const };
+    const send: typeof fetch = async url => answers(url, { ...reply, model: choice.model.id, usage: { input_tokens: 400_000, output_tokens: 4 } }, 400_000);
+    const big = createProviderProxy(fake, 100_000, new AbortController().signal, send, { choice });
+    for (let i = 0; i < 4; i++) expect((await big.request(question())).status).toBe(200);
+    expect(big.costUsd()).toBeCloseTo(4 * (400_000 * 4 + 4 * 20) * 1.1 / 1e6, 6);
+    const looping = createProviderProxy(fake, 1000, new AbortController().signal, fetcher, { meter: { tokens: 0, calls: CLAIM_CALLS - 1, record: () => {} } });
+    expect((await looping.request(question())).status).toBe(200);
+    expect((await looping.request(question())).status).toBe(502);
+    expect(looping.problem()).toBe("the job made too many model calls");
   });
 });
 
 describe("reviewed provider boundaries", () => {
   it("accepts unrelated ordinary text across a long conversation", async () => {
-    const send = async (url: unknown) => Response.json(String(url).endsWith("count_tokens") ? {input_tokens:4} :
-      {...reply,content:[{type:"text",text:"I have attached the practice report. It contains the requested example and totals."}]});
+    const send = async (url: unknown) => answers(url, {...reply,content:[{type:"text",text:"I have attached the practice report. It contains the requested example and totals."}]}, 4);
     const p = createProviderProxy("a".repeat(16),100,new AbortController().signal,send);
     for (let i=0;i<20;i++) expect((await p.request(question())).status).toBe(200);
   });
@@ -296,46 +301,38 @@ describe("reviewed provider boundaries", () => {
         const claim=roomClaim(folder,10,20);
         writeFileSync(join(dirname(claim.receipt),"budget"),"20");
         const receipt=takeClaimReservation(claim,10);
-        const send=async (url:unknown)=>Response.json(String(url).endsWith("count_tokens") ? {input_tokens:5} : {...reply,content:[{type:"text",text}]});
+        const send=async (url:unknown)=>answers(url, {...reply,content:[{type:"text",text}]}, 5);
         const proxy=createProviderProxy(fake,10,new AbortController().signal,send,{meter:receipt.meter});
         try { expect((await proxy.request(question())).status).toBe(index===0 ? 200 : 502); } finally { receipt.close(); }
       }
     } finally { rmSync(folder,{recursive:true,force:true}); }
   });
-  it.each(["tokens", "calls"])("carries claim-wide %s through an approved revision", async limit => {
+  it("carries the claim's counts and its money through an approved revision", async () => {
     const folder = mkdtempSync(join(tmpdir(), "claim-revision-"));
-    let input = limit === "tokens" ? 800_000 : 1;
-    const send = vi.fn<typeof fetch>(async url => Response.json(String(url).endsWith("count_tokens")
-      ? { input_tokens: input } : { ...reply, usage: { input_tokens: input, output_tokens: 0 } }));
+    const send = vi.fn<typeof fetch>(async url => answers(url, { ...reply, usage: { input_tokens: 150_000, output_tokens: 0 } }, 150_000));
     const open = () => {
       const claim = roomClaim(folder, 1000, 3000);
       writeFileSync(join(dirname(claim.receipt), "budget"), "3000");
       const receipt = takeClaimReservation(claim, 1000);
-      const p = createProviderProxy(fake, 1000, new AbortController().signal, send, { recordUsage: receipt, meter: receipt.meter });
-      return { p, receipt };
+      return { p: createProviderProxy(fake, 1000, new AbortController().signal, send, { recordUsage: receipt, meter: receipt.meter }), receipt, claim };
     };
     try {
-      if (limit === "calls") {
-        // Start one call below the limit without flushing 63 mock replies to disk.
-        const earlier = open();
-        try { earlier.receipt.meter.record(63, 63); }
-        finally { earlier.receipt.close(); }
-      }
+      const earlier = open();
+      try { earlier.receipt.meter.record(900_000, 63); }
+      finally { earlier.receipt.close(); }
       const first = open();
       try { expect((await first.p.request(question())).status).toBe(200); }
       finally { first.receipt.close(); }
       // Restoring the editable worker files cannot roll back the wallet's claim counters.
-      const restored = join(folder, "service-usage");
-      rmSync(restored, { recursive: true });
-      input = limit === "tokens" ? 300_000 : 1;
+      rmSync(join(folder, "service-usage"), { recursive: true });
       const revision = open();
       try {
-        expect(revision.receipt.meter).toMatchObject(limit === "tokens"
-          ? { tokens: 800_000, calls: 1 } : { tokens: 64, calls: 64 });
-        expect((await revision.p.request(question())).status).toBe(limit === "calls" ? 403 : 502);
+        expect(revision.receipt.meter).toMatchObject({ tokens: 1_050_000, calls: 64 });
+        // They are kept for the wallet. The money of the round is what limits it.
+        expect((await revision.p.request(question())).status).toBe(200);
+        expect(JSON.parse(readFileSync(revision.claim.round + ".counts", "utf8"))).toEqual({ tokens: 150_000, calls: 1 });
+        expect(JSON.parse(readFileSync(revision.claim.receipt, "utf8")).costUsd).toBeCloseTo(0.165, 8);
       } finally { revision.receipt.close(); }
-      expect(send.mock.calls.filter(([url]) => !String(url).endsWith("count_tokens"))).toHaveLength(1);
-      expect(send).toHaveBeenCalledTimes(limit === "tokens" ? 3 : 2);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
   it.each([false, true])("filters all guest-visible fields and common encodings (stream=%s)", async stream => {
@@ -354,7 +351,7 @@ describe("reviewed provider boundaries", () => {
         [{type:"text", text:encoded.slice(0, split)}, {type:"tool_use", name:"Bash", id:"tool_1", input:{command:encoded.slice(split)}}],
         [{type:"tool_use", name:"Bash", id:encoded.slice(0, split), input:{[encoded.slice(split, split + 3)]:encoded.slice(split+3)}}],
       ]) {
-        const send = async (url: unknown) => Response.json(String(url).endsWith("count_tokens") ? {input_tokens: 5} : { ...reply, content });
+        const send = async (url: unknown) => answers(url, { ...reply, content }, 5);
         const p = createProviderProxy(marker, 10, new AbortController().signal, send);
         const res = await p.request({ ...question(), body: { ...question().body, stream } });
         expect(res.status).toBe(502);
@@ -368,20 +365,20 @@ describe("reviewed provider boundaries", () => {
     const deadline = now + 60_000;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     const costs: (number | null)[] = [];
-    const send = vi.fn<typeof fetch>(async url => Response.json(String(url).endsWith("count_tokens") ?
-      { input_tokens: 10 } : { ...reply, usage: { input_tokens: 80000, output_tokens: 0 } }));
+    const send = vi.fn<typeof fetch>(async url => answers(url, { ...reply, usage: { input_tokens: 80000, output_tokens: 0 } }));
     try {
       const p = createProviderProxy(fake, 20, new AbortController().signal, send, { deadline, now: () => now,
         recordUsage: cost => { costs.push(cost); if (cost === null && ++writes === 2) now = deadline; } });
       expect((await p.request(question())).status).toBe(200);
       expect((await p.request(question())).status).toBe(502);
       expect(send.mock.calls).toHaveLength(3);
-      expect(costs.at(-1)).toBe(0.08);
+      expect(costs.at(-1)).toBeCloseTo(0.088, 8);
     } finally { clock.mockRestore(); }
   });
-  it.each([[100_000, 10], [1_000_000, 200]])("checks the remaining balance before counting again (%i tokens)", async (input, cents) => {
+  it.each([[80_000, 10], [190_000, 23]])("checks the remaining balance before counting again (%i tokens)", async (input, cents) => {
     const { proxy, fetcher } = setup({ ...reply, usage: { input_tokens: input, output_tokens: 0 } }, cents);
     expect((await proxy.request(question())).status).toBe(200);
+    expect((await proxy.request(question())).status).toBe(502);
     expect((await proxy.request(question())).status).toBe(403);
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
@@ -404,34 +401,33 @@ describe("reviewed provider boundaries", () => {
 
   it("prices actual cache writes at their reported duration", async () => {
     const { proxy, fetcher } = setup();
-    fetcher.mockImplementation(async url => Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 10 } : {
+    fetcher.mockImplementation(async url => answers(url, {
       ...reply, usage: { input_tokens: 10, output_tokens: 4, cache_creation_input_tokens: 120,
         cache_read_input_tokens: 10, cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 20 } },
     }));
     expect((await proxy.request(question())).status).toBe(200);
-    expect(proxy.costUsd()).toBeCloseTo((10 + 20 + 125 + 40 + 1) / 1e6, 12);
+    expect(proxy.costUsd()).toBeCloseTo((10 + 20 + 125 + 40 + 1) * 1.1 / 1e6, 9);
+    expect(usedTicks("claude-code", startingModels["claude-code"].model, { input: 10, output: 4, cached: 10, written: 132 }) / TICKS_PER_DOLLAR).toBe(proxy.costUsd());
   });
 
-  it("refuses inconsistent cache usage", async () => {
+  it("spends the whole held sum when the cache usage is inconsistent", async () => {
     const { proxy, fetcher } = setup();
-    fetcher.mockImplementation(async url => Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 10 } : {
+    fetcher.mockImplementation(async url => answers(url, {
       ...reply, usage: { ...reply.usage, cache_creation_input_tokens: 5, cache_creation: { ephemeral_5m_input_tokens: 3 } },
     }));
-    expect((await proxy.request(question())).status).toBe(502);
+    expect((await proxy.request(question())).status).toBe(200);
+    // By its own counts it would be a thousandth of that.
+    expect(proxy.costUsd()).toBeGreaterThan(0.04);
   });
 
-  it.each([0, 1])("checks the serialized size of upstream POST %i", async sent => {
+  it("takes a request of the room up to the size its gateway passes on", async () => {
     const { proxy, fetcher } = setup(reply, 1000);
-    const q = question();
-    const tool = { name: "Bash", input_schema: {} };
-    const minimal = { ...q.body, tools: [tool] };
-    const limit = 512 * 1024;
-    // The first case grows when the host adds Bash. The second fits until it adds the output cap.
-    const fitted = { model: MODEL, messages: q.body.messages };
-    q.body.messages[0]!.content += "x".repeat(limit - Buffer.byteLength(JSON.stringify(sent ? fitted : minimal)) - (sent ? 25 : 0));
-    const result = await proxy.request({ ...q, body: sent ? { ...q.body, max_tokens: 1 } : minimal });
-    expect(result.status).toBeGreaterThanOrEqual(400);
-    expect(fetcher).toHaveBeenCalledTimes(sent);
+    const q = question(), limit = 512 * 1024;
+    q.body.messages[0]!.content += "x".repeat(limit - Buffer.byteLength(JSON.stringify(q.body)) + 1);
+    expect((await proxy.request(q)).status).toBe(403);
+    expect(fetcher).not.toHaveBeenCalled();
+    q.body.messages[0]!.content = q.body.messages[0]!.content.slice(0, -1);
+    expect((await proxy.request(q)).status).toBe(200);
   });
 
   it.each([false, true])("checks the monotonic cutoff before each POST (during count=%s)", async duringCount => {
@@ -441,7 +437,7 @@ describe("reviewed provider boundaries", () => {
     try {
       const fetcher = vi.fn<typeof fetch>(async url => {
         now = deadline;
-        return Response.json(String(url).endsWith("count_tokens") ? { input_tokens: 10 } : reply);
+        return answers(url, reply);
       });
       const proxy = createProviderProxy(fake, 100, new AbortController().signal, fetcher, { deadline, now: () => now });
       expect((await proxy.request(question())).status).toBeGreaterThanOrEqual(400);
@@ -467,21 +463,20 @@ it("aborts an active authenticated request at the claim deadline", async () => {
 it("bounds extra native first-turn context by the wallet's priced envelope",async()=>{
   const sent:string[]=[];
   const send=async(url:unknown,init?:RequestInit)=>{
-    sent.push(String(init?.body));return Response.json(String(url).endsWith("count_tokens")?{input_tokens:10}:reply);
+    sent.push(String(init?.body));return answers(url, reply, Math.ceil(String(init?.body).length / 1.5));
   };
   const prompt="The trusted practice request.";
   const q=question();
   q.body.messages[0]!.content="optional context ".repeat(2000)+prompt;
-  const p=createProviderProxy(fake,4,new AbortController().signal,send,{firstPrompt:prompt});
+  const p=createProviderProxy(fake,5,new AbortController().signal,send,{firstPrompt:prompt});
   expect((await p.request(q)).status).toBe(200);
-  expect(JSON.parse(sent[0]!)).toMatchObject({messages:[{role:"user",content:prompt}],tools:[{name:"Bash"}]});
-  expect(Buffer.byteLength(sent[0]!)).toBeLessThan(18*1024+Buffer.byteLength(JSON.stringify(prompt)));
+  expect(JSON.parse(sent.at(-1)!)).toMatchObject({messages:[{role:"user",content:[{type:"text",text:prompt}]}],tools:[{name:"Bash"}]});
+  expect(Buffer.byteLength(sent.at(-1)!)).toBeLessThan(18*1024+Buffer.byteLength(JSON.stringify(prompt)));
 });
 
 it("includes SSE event fields in the same bearer check as tool inputs",async()=>{
   const prefix="fake-prefix-for-";
-  const send=async(url:unknown)=>Response.json(String(url).endsWith("count_tokens")?{input_tokens:1}:
-    {...reply,content:[{type:"text",text:prefix}]});
+  const send=async(url:unknown)=>answers(url, {...reply,content:[{type:"text",text:prefix}]}, 1);
   const p=createProviderProxy(prefix+"content_block_stop",5,new AbortController().signal,send);
   const q=question();
   expect((await p.request({...q,body:{...q.body,stream:true}})).status).toBe(502);
@@ -498,8 +493,7 @@ it.each([false, true])("withholds separately padded runs in one response field (
 it.each([false, true])("holds a partial encoded byte after a plain prefix across replies (stream=%s)", async stream => {
   const tail = Buffer.from(fake.slice(9)).toString("hex");
   const fields = [fake.slice(0, 9), tail.slice(0, 5), tail.slice(5)];
-  const send: typeof fetch = async url => Response.json(String(url).endsWith("count_tokens") ? {input_tokens:1} :
-    {...reply,content:[{type:"text",text:fields.shift()}]});
+  const send: typeof fetch = async url => answers(url, () => ({...reply,content:[{type:"text",text:fields.shift()}]}), 1);
   const proxy = createProviderProxy(fake, 10, new AbortController().signal, send);
   const ask = () => proxy.request({...question(),body:{...question().body,stream}});
   expect((await ask()).status).toBe(200);
@@ -510,7 +504,7 @@ it.each([false, true])("holds a partial encoded byte after a plain prefix across
 it.each([false,true])("carries a split percent byte after a decoded field (stream=%s)",async stream=>{
   const tail = "%" + Buffer.from(fake.slice(9,10)).toString("hex") + fake.slice(10);
   const fields=[Buffer.from(fake.slice(0,9)).toString("base64"),tail.slice(0,2),tail.slice(2)];
-  const send:typeof fetch=async url=>Response.json(String(url).endsWith("count_tokens")?{input_tokens:1}:{...reply,content:[{type:"text",text:fields.shift()}]});
+  const send:typeof fetch=async url=>answers(url, () => ({...reply,content:[{type:"text",text:fields.shift()}]}), 1);
   const proxy=createProviderProxy(fake,10,new AbortController().signal,send);
   for(const status of [200,200,502]) expect((await proxy.request({...question(),body:{...question().body,stream}})).status).toBe(status);
 });

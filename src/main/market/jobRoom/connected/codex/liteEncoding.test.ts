@@ -27,15 +27,15 @@ const bodies: Record<string, { coding?: string; bytes: Buffer; open?: boolean }>
   identity: { bytes: Buffer.from(answer) },
   gzip: { coding: "gzip", bytes: zlib.gzipSync(answer) },
   zstd: { coding: "zstd", bytes: zlib.zstdCompressSync(Buffer.from(answer)) },
-  // 16 MiB of blank lines in a few hundred bytes: past the 4 MiB the room reads of any answer, once decoded.
+  // 16 MiB of blank lines in a few hundred bytes: past the 12 MiB the host keeps of any answer, once decoded.
   "zstd-bomb": { coding: "zstd", bytes: zlib.zstdCompressSync(Buffer.alloc(16 * 1024 * 1024, "\n")) },
   "gzip-bomb": { coding: "gzip", bytes: zlib.gzipSync(Buffer.alloc(16 * 1024 * 1024, "\n")) },
   "zstd-broken": { coding: "zstd", bytes: Buffer.concat([Buffer.from([0x28, 0xb5, 0x2f, 0xfd]), Buffer.from("not a zstd frame at all")]) },
   "gzip-broken": { coding: "gzip", bytes: Buffer.concat([Buffer.from([0x1f, 0x8b]), Buffer.from("not a gzip member at all")]) },
   "zstd-frames": { coding: "zstd", bytes: Buffer.concat([frames[0]!, skippable, frames[1]!]) },
   "gzip-members": { coding: "gzip", bytes: Buffer.concat([zlib.gzipSync(answer.slice(0, firstEvent)), zlib.gzipSync(answer.slice(firstEvent))]) },
-  // Five frames of 1 MiB each: each within the bound, together past it.
-  "zstd-frames-bomb": { coding: "zstd", bytes: Buffer.concat(Array.from({ length: 5 }, () => megabyte)) },
+  // Thirteen frames of 1 MiB each: each within the bound, together past it.
+  "zstd-frames-bomb": { coding: "zstd", bytes: Buffer.concat(Array.from({ length: 13 }, () => megabyte)) },
   "zstd-cut": { coding: "zstd", bytes: Buffer.concat([frames[0]!, frames[1]!.subarray(0, frames[1]!.length - 3)]) },
 };
 
@@ -84,7 +84,8 @@ const undecoded = (name: string) => (_url: string | URL | Request, init?: Reques
   req.end(typeof init?.body === "string" ? init.body : undefined);
 });
 
-const cost = (input: number, output: number) => (input * 0.75 + output * 4.5) / 1e6;
+// GPT-6 Luna: 0.10 and 0.50 dollars for a million tokens, and a tenth more for a region.
+const cost = (input: number, output: number) => Math.ceil((input * 1_000 + output * 5_000) * 1.1) / 1e10;
 /** A plan job's proxy on gpt-6-luna whose model requests `send` carries. */
 const job = (send: (url: string | URL | Request, init?: RequestInit) => Promise<Response>) =>
   ({ proxy: createCodexProxy("codex-plan", planToken, 23, new AbortController().signal, send as typeof fetch, { model: "gpt-6-luna" }) });

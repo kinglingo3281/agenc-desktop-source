@@ -8,6 +8,8 @@ import { CEREBRAS_API_BASE_URL } from "../src/shared/cerebrasProvider.js";
 import { META_API_BASE_URL } from "../src/shared/metaProvider.js";
 import { QWEN_API_BASE_URL, QWEN_TOKEN_PLAN_API_BASE_URL } from "../src/shared/qwenProvider.js";
 import { ZAI_API_BASE_URL, ZAI_CODING_PLAN_API_BASE_URL } from "../src/shared/zaiProvider.js";
+import { readFileSync } from "node:fs";
+import { OPENROUTER_MODELS_URL, OPENROUTER_ZDR_ENDPOINTS_URL } from "../src/main/openrouter-model-discovery.js";
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
@@ -33,6 +35,7 @@ vi.mock("../src/main/keystore.js", () => ({
   listProviderKeys: () => [], setProviderKey: vi.fn(), deleteProviderKey: vi.fn(),
 }));
 
+import { REVIEWED_MODEL_METADATA } from "../src/shared/reviewedModelMetadata.js";
 import { registerIpc } from "../src/main/ipc.js";
 
 function probe(provider = "meta", url = "https://api.meta.ai/v1", env = "MODEL_API_KEY"): Promise<unknown> {
@@ -48,7 +51,7 @@ describe("provider model discovery credentials and timeout", () => {
   beforeEach(() => {
     mocks.handlers.clear();
     mocks.kimiModels.mockReset();
-    mocks.configGet.mockReset().mockResolvedValue("https://api.venice.ai/api/v1");
+    mocks.configGet.mockReset().mockRejectedValue(Error("discovery reads no Core setting"));
     mocks.getKey.mockReset(); mocks.decryptKeys.mockReset(); mocks.fetch.mockReset();
     mocks.openaiAuthStatus.mockReset(); mocks.openaiModels.mockReset();
     vi.stubGlobal("fetch", mocks.fetch);
@@ -74,78 +77,129 @@ describe("provider model discovery credentials and timeout", () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
-  it("discovers Venice text models through its fixed endpoint and shared credential", async () => {
+  const veniceRow = (id: string, extra: Record<string, unknown> = {}, capabilities: Record<string, unknown> = { supportsFunctionCalling: true }) =>
+    ({ id, type: "text", model_spec: { capabilities, offline: false, ...extra } });
+
+  it("discovers Venice models with its own key on its fixed endpoint, by Core's rule", async () => {
     mocks.getKey.mockReturnValue("synthetic-venice-key");
     mocks.fetch.mockResolvedValue(Response.json({ object: "list", type: "text", data: [
-      { id: "llama-3.2-3b", object: "model", type: "text", model_spec: { availableContextTokens: 131072 } },
-      { id: "text-audio-capable", type: "text" },
-      { id: "flux", type: "image" }, { id: "voice", type: "tts" },
-      { id: "vector", type: "embedding" }, { id: "unknown" },
+      veniceRow("qwen3-5-35b-a3b"),
+      veniceRow("zai-org-glm-5-2", { traits: ["default", "function_calling_default"] }),
+      veniceRow("no-tools", {}, { supportsFunctionCalling: false }),
+      veniceRow("unspecified", {}, {}),
+      veniceRow("gone", { offline: true }),
+      // Core's VENICE_TOOL_CALLS_NOT_DELIVERED: listed with tools, never calls one.
+      veniceRow("qwen3-6-35b-a3b"),
+      { id: "legacy", type: "text" },
+      { id: "flux", type: "image", model_spec: { capabilities: { supportsFunctionCalling: true } } },
       { id: "", type: "text" }, { id: 42, type: "text" }, null,
-      { id: "llama-3.2-3b", type: "text" },
+      veniceRow("qwen3-5-35b-a3b"),
     ] }));
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toEqual({ ok: true, models: ["llama-3.2-3b", "text-audio-capable"] });
-    expect(mocks.getKey).toHaveBeenCalledExactlyOnceWith("OPENAI_COMPATIBLE_API_KEY");
+    expect(await probe("venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY"))
+      .toMatchObject({ ok: true, models: ["zai-org-glm-5-2", "qwen3-5-35b-a3b"] });
+    expect(mocks.getKey).toHaveBeenCalledExactlyOnceWith("VENICE_API_KEY");
     expect(mocks.decryptKeys).not.toHaveBeenCalled();
+    // The Custom endpoint's setting no longer decides anything for Venice.
+    expect(mocks.configGet).not.toHaveBeenCalled();
     expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith("https://api.venice.ai/api/v1/models?type=text", expect.objectContaining({
-      headers: { Authorization: "Bearer synthetic-venice-key" }, redirect: "error",
+      method: "GET", headers: { Authorization: "Bearer synthetic-venice-key", Accept: "application/json" },
+      redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
     }));
   });
 
-  it("does not send another Custom endpoint's key to an inactive Venice preset", async () => {
-    mocks.configGet.mockResolvedValue("https://example.invalid/v1");
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toMatchObject({ ok: false, models: [], error: "Activate the Venice endpoint before refreshing models." });
+  it("discovers abliteration.ai models with ABLIT_KEY on its fixed endpoint, default first", async () => {
+    mocks.getKey.mockReturnValue("synthetic-ablit-key");
+    const [first, second] = Object.keys(REVIEWED_MODEL_METADATA.abliteration) as [string, string];
+    const row = (id: string, extra: Record<string, unknown> = {}) => ({ id, access: { available: true, locked: false }, is_ready: true,
+      output_modalities: ["text"], supported_features: ["tools", "reasoning"], ...extra });
+    mocks.fetch.mockResolvedValue(Response.json({ data: [
+      row(second), row(first),
+      row("locked-model", { access: { available: true, locked: true } }), row("warming", { is_ready: false }),
+      row("no-tools", { supported_features: ["reasoning"] }), row("image-out", { output_modalities: ["image"] }),
+      row("future-model"),
+    ] }));
+    expect(await probe("abliteration", "https://api.abliteration.ai/v1", "ABLIT_KEY"))
+      .toMatchObject({ ok: true, models: [first, second, "future-model"] });
+    expect(mocks.getKey).toHaveBeenCalledExactlyOnceWith("ABLIT_KEY");
+    expect(mocks.fetch).toHaveBeenCalledExactlyOnceWith("https://api.abliteration.ai/v1/models", expect.objectContaining({
+      headers: { Authorization: "Bearer synthetic-ablit-key", Accept: "application/json" }, redirect: "error", credentials: "omit",
+    }));
+  });
+
+  it.each([
+    { provider: "venice", url: "https://example.invalid/api/v1", env: "VENICE_API_KEY", error: "Hosted model discovery endpoint is not allowed" },
+    // The old preset's shared slot is no longer Venice's key.
+    { provider: "venice", url: "https://api.venice.ai/api/v1", env: "OPENAI_COMPATIBLE_API_KEY", error: "Hosted model discovery credential is not allowed" },
+    { provider: "abliteration", url: "https://api.abliteration.ai.evil.invalid/v1", env: "ABLIT_KEY", error: "Hosted model discovery endpoint is not allowed" },
+    { provider: "abliteration", url: "https://api.abliteration.ai/v1", env: "OPENAI_API_KEY", error: "Hosted model discovery credential is not allowed" },
+  ])("rejects a substituted host or credential before reading any key: %j", async ({ provider, url, env, error }) => {
+    expect(await probe(provider, url, env)).toEqual({ ok: false, models: [], error });
     expect(mocks.getKey).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it.each([
-    { url: "https://example.invalid/api/v1", env: "OPENAI_COMPATIBLE_API_KEY", error: "Hosted model discovery endpoint is not allowed" },
-    { url: "https://api.venice.ai/api/v1", env: "OPENAI_API_KEY", error: "Hosted model discovery credential is not allowed" },
-  ])("rejects a substituted Venice host or credential before reading the shared key: %j", async ({ url, env, error }) => {
-    expect(await probe("venice", url, env)).toEqual({ ok: false, models: [], error });
-    expect(mocks.getKey).not.toHaveBeenCalled();
+    ["venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY", "Venice AI"],
+    ["abliteration", "https://api.abliteration.ai/v1", "ABLIT_KEY", "abliteration.ai"],
+  ] as const)("asks for a %s key without sending a request when none is saved or launched", async (provider, url, key, name) => {
+    mocks.getKey.mockReturnValue(undefined);
+    vi.stubEnv(key, "");
+    expect(await probe(provider, url, key)).toEqual({ ok: false, models: [], error: `Add your ${name} API key to load models.` });
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
-  it.each([{ data: [] }, { data: "invalid" }])("handles empty or malformed Venice listings: %j", async listing => {
+  it("uses a launch-time Venice key only when none is saved", async () => {
+    mocks.getKey.mockReturnValue(undefined);
+    vi.stubEnv("VENICE_API_KEY", "synthetic-launch-venice-key");
+    mocks.fetch.mockResolvedValue(Response.json({ data: [veniceRow("zai-org-glm-5-2")] }));
+    expect(await probe("venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY")).toMatchObject({ ok: true, models: ["zai-org-glm-5-2"] });
+    expect(mocks.fetch.mock.calls[0]?.[1]).toMatchObject({ headers: { Authorization: "Bearer synthetic-launch-venice-key" } });
+  });
+
+  it.each([{ data: [] }, { data: [veniceRow("no-tools", {}, { supportsFunctionCalling: false })] }])(
+    "keeps the bundled rows when Venice lists no model a session can run, as Core does: %j", async listing => {
+    mocks.getKey.mockReturnValue("synthetic-venice-key");
     mocks.fetch.mockResolvedValue(Response.json(listing));
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toEqual(Array.isArray(listing.data) ? { ok: true, models: [] } : { ok: false, models: [], error: "Invalid Venice model listing" });
+    expect(await probe("venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY"))
+      .toEqual({ ok: false, models: [], error: "Venice AI listed no models AgenC can use." });
   });
 
-  it.each(["failure", "non-string"])("fails closed when the Venice setting cannot be read: %s", async kind => {
-    if (kind === "failure") mocks.configGet.mockRejectedValue(Error("private CLI diagnostics"));
-    else mocks.configGet.mockResolvedValue(null);
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toEqual({ ok: false, models: [], error: "Could not read the Custom endpoint setting." });
-    expect(mocks.getKey).not.toHaveBeenCalled();
-    expect(mocks.fetch).not.toHaveBeenCalled();
+  it.each([{ data: "invalid" }, [], "text"])("refuses a body that is not a model list: %j", async listing => {
+    mocks.getKey.mockReturnValue("synthetic-venice-key");
+    mocks.fetch.mockResolvedValue(Response.json(listing));
+    expect(await probe("venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY"))
+      .toEqual({ ok: false, models: [], error: "Venice AI returned a model list AgenC cannot read." });
   });
 
-  it("excludes explicitly tool-less Venice models and keeps unspecified capabilities", async () => {
-    mocks.fetch.mockResolvedValue(Response.json({ data: [
-      { id: "no-tools", type: "text", model_spec: { capabilities: { supportsFunctionCalling: false } } },
-      { id: "tools", type: "text", model_spec: { capabilities: { supportsFunctionCalling: true } } },
-      { id: "unspecified", type: "text", model_spec: { capabilities: {} } },
-      { id: "legacy", type: "text" },
-    ] }));
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toEqual({ ok: true, models: ["tools", "unspecified", "legacy"] });
+  it.each([401, 403, 429, 500])("reports HTTP %i without the body or the key", async status => {
+    mocks.getKey.mockReturnValue("synthetic-venice-key");
+    mocks.fetch.mockResolvedValue(new Response("synthetic-venice-key <script>leak</script>", { status }));
+    const result = await probe("venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY");
+    expect(result).toEqual({ ok: false, models: [], error: `HTTP ${status}` });
+    expect(JSON.stringify(result)).not.toContain("synthetic-venice-key");
   });
 
-  it("reports Venice HTTP 401 without returning models", async () => {
-    mocks.fetch.mockResolvedValue(new Response(null, { status: 401 }));
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toEqual({ ok: false, models: [], error: "HTTP 401" });
-  });
-
-  it.each([Error("unexpected redirect"), { message: "unexpected redirect" }])("explains a refused Venice redirect: %j", async cause => {
+  it.each([Error("unexpected redirect"), { message: "unexpected redirect" }])("explains a refused redirect: %j", async cause => {
+    mocks.getKey.mockReturnValue("synthetic-ablit-key");
     mocks.fetch.mockRejectedValue(new TypeError("fetch failed", { cause }));
-    expect(await probe("venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY"))
-      .toEqual({ ok: false, models: [], error: "Venice redirected the model listing and the request was refused." });
+    expect(await probe("abliteration", "https://api.abliteration.ai/v1", "ABLIT_KEY"))
+      .toEqual({ ok: false, models: [], error: "abliteration.ai redirected the model listing and the request was refused." });
+  });
+
+  it("keeps what a list says beside the id, and leaves out what takes no tools", async () => {
+    mocks.getKey.mockReturnValue("synthetic-mistral-key");
+    const rows = [
+      { id: "new-model", max_context_length: 262_144, capabilities: { function_calling: true, vision: true, completion_chat: true } },
+      { id: "writes-only", max_context_length: 32_768, capabilities: { function_calling: false } }, { id: "bare" }, null, { name: "no id" },
+    ];
+    mocks.fetch.mockImplementation(async () => Response.json({ data: rows }));
+    expect(await probe("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY")).toEqual({ ok: true, models: ["new-model", "bare"],
+      details: { "new-model": { contextWindow: 262_144, tools: true, vision: true } } });
+    // The person's own server: everything it lists is offered, as before.
+    expect(await probe("openai-compatible", "http://127.0.0.1:8000/v1", "")).toMatchObject({ ok: true, models: ["new-model", "writes-only", "bare"] });
+    // A list of ids alone answers as before.
+    mocks.fetch.mockResolvedValue(Response.json({ data: [{ id: "bare" }] }));
+    expect(await probe("mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY")).toEqual({ ok: true, models: ["bare"] });
   });
 
   it("preserves other providers' redirect behavior", async () => {
@@ -234,8 +288,8 @@ describe("provider model discovery credentials and timeout", () => {
 
   const pointedElsewhere = (variable: string) => `Models are not listed while ${variable} points this provider to another server.`;
   const hostedListings = [
-    ["venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY", "OPENAI_COMPATIBLE_BASE_URL"],
-    ["venice", "https://api.venice.ai/api/v1", "OPENAI_COMPATIBLE_API_KEY", "OPENAI_BASE_URL"],
+    ["venice", "https://api.venice.ai/api/v1", "VENICE_API_KEY", "VENICE_BASE_URL"],
+    ["abliteration", "https://api.abliteration.ai/v1", "ABLIT_KEY", "ABLITERATION_BASE_URL"],
     ["anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
     ["grok", "https://api.x.ai/v1", "XAI_API_KEY", "XAI_BASE_URL"],
     ["grok", "https://api.x.ai/v1", "XAI_API_KEY", "GROK_BASE_URL"],
@@ -342,6 +396,47 @@ describe("provider model discovery credentials and timeout", () => {
     expect(await probe("meta", "https://example.invalid/v1")).toMatchObject({ ok: false, models: [] });
     expect(mocks.getKey).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  // Real rows of OpenRouter's public listing and zero-retention list (2026-11-22).
+  const openRouterFixture = (name: string): unknown =>
+    JSON.parse(readFileSync(new URL(`./fixtures/openrouter/${name}`, import.meta.url), "utf8"));
+  const openRouterServer = (): void => {
+    mocks.fetch.mockImplementation(async (url: string) => url === OPENROUTER_MODELS_URL
+      ? Response.json(openRouterFixture("models.json"))
+      : url === OPENROUTER_ZDR_ENDPOINTS_URL ? Response.json(openRouterFixture("zdr.json")) : new Response(null, { status: 404 }));
+  };
+
+  it("lists every OpenRouter model with its facts, with the saved key and Core's zero-retention setting", async () => {
+    mocks.getKey.mockReturnValue("synthetic-openrouter-key");
+    mocks.configGet.mockResolvedValue("true");
+    openRouterServer();
+    const result = await probe("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY") as {
+      ok: boolean; models: string[]; details: Record<string, Record<string, unknown>>;
+    };
+    expect(result.ok).toBe(true);
+    // Not filtered by name: the old rule hid the image and audio rows.
+    expect(result.models).toEqual(expect.arrayContaining(["google/gemini-3-pro-image", "openai/gpt-audio", "perplexity/sonar"]));
+    expect(result.details["perplexity/sonar"]).toMatchObject({ tools: false });
+    expect(result.details["openai/o3"]).toMatchObject({ zeroRetention: false, retiresOn: "2026-12-11" });
+    expect(mocks.configGet).toHaveBeenCalledWith("providers.openrouter.zero_data_retention");
+    expect(mocks.getKey).toHaveBeenCalledExactlyOnceWith("OPENROUTER_API_KEY");
+    expect(mocks.fetch).toHaveBeenCalledWith(OPENROUTER_MODELS_URL, expect.objectContaining({
+      headers: { Authorization: "Bearer synthetic-openrouter-key" }, redirect: "error",
+    }));
+    expect(JSON.stringify(result)).not.toContain("synthetic-openrouter-key");
+  });
+
+  it("marks no OpenRouter model for zero retention while the person turned it off", async () => {
+    mocks.getKey.mockReturnValue("synthetic-openrouter-key");
+    mocks.configGet.mockResolvedValue("false");
+    openRouterServer();
+    const result = await probe("openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY") as {
+      ok: boolean; details: Record<string, Record<string, unknown>>;
+    };
+    expect(result.ok).toBe(true);
+    expect(Object.values(result.details).some((detail) => "zeroRetention" in detail)).toBe(false);
+    expect(mocks.fetch.mock.calls.map(([url]) => url)).not.toContain(OPENROUTER_ZDR_ENDPOINTS_URL);
   });
 
   it("reports the actual six-second deadline for a stalled model listing", async () => {

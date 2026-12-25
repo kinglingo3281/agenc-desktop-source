@@ -33,3 +33,26 @@ export function storeLiveModels(
 ): void {
   listings.set(key, { models, details, at });
 }
+
+const staleListeners = new Set<(providerId: string) => void>();
+
+/**
+ * A setting a provider's listing depends on changed (OpenRouter marks the
+ * models no zero-retention endpoint serves while that switch is on): drop
+ * the listings kept for it and tell every picker holding one to read it again.
+ */
+export function markLiveModelsStale(providerId: string): void {
+  for (const key of [...listings.keys()]) {
+    const [provider] = JSON.parse(key) as [string, string];
+    if (provider === providerId) listings.delete(key);
+  }
+  for (const listener of [...staleListeners]) listener(providerId);
+}
+
+/** Calls `listener` with each provider whose listing went stale; returns the unsubscribe. */
+export function onLiveModelsStale(listener: (providerId: string) => void): () => void {
+  staleListeners.add(listener);
+  return () => {
+    staleListeners.delete(listener);
+  };
+}

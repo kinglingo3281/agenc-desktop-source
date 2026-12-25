@@ -18,6 +18,7 @@ import { useChatMenuButton } from "../chatKeyboard.js";
 import { timelineEnabled } from "../timeline.js";
 import { setPluginStatus, settingsCache } from "../settingsData.js";
 import type { PluginStatusInfo } from "../../../shared/types.js";
+import { FolderIcon } from "./ActionIcons.js";
 import { COMPOSER_ADD_MODES, COMPOSER_MODES } from "./composerModes.js";
 import { agentAddEmpty, agentAddRows, agentModeAfterPick, type AgentAddMenu, type AgentAddRow } from "./agentAddMenu.js";
 
@@ -29,6 +30,8 @@ interface Entry {
   readonly run: () => void;
   /** Leaves the sheet open, for a row that is its own stop button. */
   readonly keepOpen?: boolean;
+  /** Attaches something; the others are modes that are on or off. */
+  readonly attaches?: boolean;
 }
 
 const stroke = {
@@ -58,6 +61,7 @@ export function agentModeIcon(id: string, label: string): ReactNode {
 
 export function ComposerAdd({
   onAttach,
+  onAttachFolder,
   attachDisabled,
   activeModes,
   onToggleMode,
@@ -66,6 +70,8 @@ export function ComposerAdd({
 }: {
   readonly attachDisabled?: string;
   readonly onAttach: () => void;
+  /** Where one window cannot offer files and folders together, folders are a row of their own. */
+  readonly onAttachFolder?: () => void;
   /** Which modes are pinned beside the permission chip. */
   readonly activeModes: readonly string[];
   readonly onToggleMode: (key: string) => void;
@@ -130,10 +136,12 @@ export function ComposerAdd({
   const entries: readonly Entry[] = [
     {
       key: "files",
-      label: "Files and folders",
+      label: onAttachFolder === undefined ? "Files and folders" : "Files",
       icon: PAPERCLIP_ICON,
       run: onAttach,
+      attaches: true,
     },
+    ...(onAttachFolder === undefined ? [] : [{ key: "folders", label: "Folders", icon: <FolderIcon />, run: onAttachFolder, attaches: true }]),
     ...COMPOSER_ADD_MODES.map((mode) => ({
       key: mode.key,
       label: mode.label,
@@ -227,9 +235,9 @@ export function ComposerAdd({
             {entries.map((entry) => (
               <button
                 key={entry.key}
-                {...(look ? { role: entry.key === "files" ? "menuitem" : "menuitemcheckbox", tabIndex: -1, "aria-label": entry.label,
-                  "aria-checked": entry.key === "files" ? undefined : activeModes.includes(entry.key) } : {})}
-                {...(entry.key === "files" && attachDisabled ? { disabled: true, title: attachDisabled } : {})}
+                {...(look ? { role: entry.attaches ? "menuitem" : "menuitemcheckbox", tabIndex: -1, "aria-label": entry.label,
+                  "aria-checked": entry.attaches ? undefined : activeModes.includes(entry.key) } : {})}
+                {...(entry.attaches && attachDisabled ? { disabled: true, title: attachDisabled } : {})}
                 className={`add-item ${
                   activeModes.includes(entry.key) ? "on" : ""
                 }`}

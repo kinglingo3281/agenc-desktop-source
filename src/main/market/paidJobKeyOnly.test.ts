@@ -4,12 +4,13 @@ import { roomLaunch } from "../../../tests/fixtures/roomLaunch.js";
 // The person's own jobs and chats are unchanged.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { choosePaidJobModel, coreModelDefaults, NOT_FOR_PAID_JOBS, paidJobModelLine } from "./paidJobModel.js";
+import { paidJobModelNow } from "./paidJobModelNow.js";
 import { keysForProvider, readJobKeys } from "./jobRoom/jobKeysClient.js";
 import { serveJobKeys } from "./jobKeys.js";
 import { jobEnvironment, KEY_REFUSED_EXIT, paidJobKeyProblem } from "./jobRoom/job.js";
@@ -37,12 +38,48 @@ describe("a stranger's paid job and sign-ins", () => {
   });
 
   it("keeps providers whose terms were not read out of paid jobs", () => {
-    expect([...NOT_FOR_PAID_JOBS].sort()).toEqual(["github", "qwen-token-plan", "zai-coding-plan"]);
-    for (const env of [{ GITHUB_TOKEN: "gh" }, { ZAI_CODING_PLAN_API_KEY: "z" }, { QWEN_TOKEN_PLAN_API_KEY: "q" }] as Record<string, string>[]) {
+    expect([...NOT_FOR_PAID_JOBS].sort()).toEqual(["abliteration", "github", "qwen-token-plan", "venice", "zai-coding-plan"]);
+    for (const env of [{ GITHUB_TOKEN: "gh" }, { ZAI_CODING_PLAN_API_KEY: "z" }, { QWEN_TOKEN_PLAN_API_KEY: "q" },
+      { VENICE_API_KEY: "v" }, { ABLIT_KEY: "a" }, { ABLITERATION_API_KEY: "a" }] as Record<string, string>[]) {
       expect(choosePaidJobModel({ env, defaultProvider: null, defaultModel: null })).toBeNull();
     }
     expect(choosePaidJobModel({ env: { GITHUB_TOKEN: "gh" }, defaultProvider: "github", defaultModel: "gpt-6" })).toBeNull();
     expect(choosePaidJobModel({ env: { GITHUB_TOKEN: "gh" }, defaultProvider: null, defaultModel: null, signIns: true })?.provider).toBe("github");
+  });
+
+  it.each([
+    ["venice", "VENICE_API_KEY", "zai-org-glm-5-2"], ["abliteration", "ABLIT_KEY", "abliterated-model-large-v2"],
+  ])("runs a paid job on the next key when %s is the default, and the person's own work on %s", (provider, key, model) => {
+    const chosen = coreModelDefaults(`model_provider = "${provider}"\nmodel = "${model}"\n`);
+    expect(choosePaidJobModel({ env: { [key]: "k" }, ...chosen })).toBeNull();
+    expect(choosePaidJobModel({ env: { [key]: "k", DEEPSEEK_API_KEY: "sk-d" }, ...chosen })).toEqual({ provider: "deepseek", model: null });
+    expect(choosePaidJobModel({ env: { [key]: "k", DEEPSEEK_API_KEY: "sk-d" }, ...chosen, signIns: true })).toEqual({ provider, model });
+  });
+
+  it.each(["https://api.venice.ai/api/v1", "https://API.venice.ai./api/v1/", "https://api.abliteration.ai/v1"])(
+    "keeps the two out of paid jobs behind the Custom endpoint too: %s", async (address) => {
+      const env = { OPENAI_COMPATIBLE_API_KEY: "k" };
+      const home = await mkdtemp(join(tmpdir(), "paid-job-endpoint-"));
+      try {
+        await writeFile(join(home, "config.toml"), `model_provider = "openai-compatible"\nmodel = "m"\n[providers.openai-compatible]\nbase_url = "${address}"\n`);
+        expect(paidJobModelNow(env, home)).toBeNull();
+        expect(paidJobModelNow({ ...env, DEEPSEEK_API_KEY: "sk-d" }, home)).toEqual({ provider: "deepseek", model: null });
+        // The person's own chats and jobs stay on it.
+        expect(paidJobModelNow(env, home, true)).toEqual({ provider: "openai-compatible", model: "m" });
+        await writeFile(join(home, "config.toml"), 'model_provider = "openai-compatible"\nmodel = "m"\n');
+        expect(paidJobModelNow({ ...env, OPENAI_COMPATIBLE_BASE_URL: address }, home)).toBeNull();
+        // Any other server behind it is chosen as before.
+        for (const other of ["https://proxy.example/v1", "https://venice.ai.example/v1", "http://127.0.0.1:8000/v1"]) {
+          await writeFile(join(home, "config.toml"), `model_provider = "openai-compatible"\nmodel = "m"\n[providers.openai-compatible]\nbase_url = "${other}"\n`);
+          expect(paidJobModelNow(env, home)).toEqual({ provider: "openai-compatible", model: "m" });
+        }
+      } finally { await rm(home, { recursive: true, force: true }); }
+    });
+
+  it("takes the two last where nobody named a provider", () => {
+    const none = { defaultProvider: null, defaultModel: null, signIns: true };
+    expect(choosePaidJobModel({ env: { VENICE_API_KEY: "v", ABLIT_KEY: "a", GROQ_API_KEY: "g" }, ...none })?.provider).toBe("groq");
+    expect(choosePaidJobModel({ env: { ABLIT_KEY: "a" }, ...none })?.provider).toBe("abliteration");
   });
 
   it("never puts a stranger's job on a Grok composer model", () => {

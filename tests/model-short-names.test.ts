@@ -170,7 +170,8 @@ describe("nim catalog effort enums", () => {
     ["deepseek-ai/deepseek-v4-flash-0731", ["high", "max"], "high"],
     ["openai/gpt-oss-120b", ["low", "medium", "high"], "medium"],
     ["nvidia/nemotron-3-super-120b-a12b", ["low", "high"], "high"],
-    ["nvidia/nemotron-3-ultra-550b-a55b", ["medium", "high"], "high"],
+    // Core's hosted contract (nvidia-current-models.ts); the row is kept for saved choices only.
+    ["nvidia/nemotron-3-ultra-550b-a55b", ["none", "medium", "high"], "high"],
   ] as const)(
     "%s offers %j and pins %s",
     (model, levels, defaultEffort) => {

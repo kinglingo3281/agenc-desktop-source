@@ -15,7 +15,7 @@ import { jobTitle } from "../../../../shared/jobTitle.js";
 import { MarketBoundary } from "./MarketBoundary.js";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ApprovalView, JobView, WorkerQuote } from "../../../../vendor/agenc-wallet/types.js";
-import { setupCardId, type MarketOfferAsk, type WorkerSetupCard } from "../../../../shared/market.js";
+import { setupCardId, usdcMissingNote, type MarketOfferAsk, type MarketOfferOutcome, type WorkerSetupCard } from "../../../../shared/market.js";
 import { STILL_SAVING } from "../../../../shared/market.js";
 import { MarketError, readOfferOutcome, selectMarketJob, servicePaymentNote, useNow } from "../../market.js";
 import { approvalButton, CardReadyNote, hireMovesNow, RestartMarket, useCardGuard } from "./parts.js";
@@ -80,7 +80,7 @@ export function focusChatCard(id: string, tries = 30): void {
 }
 
 /** How each card's yes ended, kept across the chat being closed and opened again. */
-const finished = new Map<string, { readonly ok: boolean; readonly words: string }>();
+const finished = new Map<string, MarketOfferOutcome>();
 
 /** A stale chat map can outlive the host. A Jobs draft never belongs in it. */
 function chatWork(quote: WorkerQuote): boolean {
@@ -261,8 +261,8 @@ function CardsOfChat({ sessionId, at, last = false, userIds, latestUserId }: Cha
   const atKey = at === undefined || at === null ? at : messageKey(at);
   const turnOf = (anchor: string | null): string | null | undefined =>
     anchor !== null && keys.includes(messageKey(anchor)) ? messageKey(anchor) : anchor === null && keys.length > 0 ? null : undefined;
-  const placed = (id: string, title: string, expiresAt?: number): boolean => {
-    const anchor = noteChatCard(sessionId, { id, title, expiresAt }, latest);
+  const placed = (id: string, title: string, expiresAt?: number, ask?: string): boolean => {
+    const anchor = noteChatCard(sessionId, { id, title, expiresAt, ...(ask !== undefined && { ask }) }, latest);
     if (at === undefined) return true;
     const shown = turnOf(anchor);
     return shown === undefined ? last : shown === atKey;
@@ -273,7 +273,8 @@ function CardsOfChat({ sessionId, at, last = false, userIds, latestUserId }: Cha
     return shown;
   });
   const shownOffers = offers.filter((ask) => placed(ask.id, recordTitle({ kind: "offer", ask }), ask.createdAt + OFFER_ASK_MS));
-  const shownSetup = setup.filter((card) => placed(workerSetupChatId(card.agentId), recordTitle({ kind: "setup", setup: card })));
+  // A card with a quote gets another id when its quote is renewed. One without is another card then.
+  const shownSetup = setup.filter((card) => placed(workerSetupChatId(card.agentId), recordTitle({ kind: "setup", setup: card }), undefined, card.funding === null ? setupCardId(card) : undefined));
   const placedWork = (quote: WorkerQuote): boolean => {
     const anchor = noteChatCard(sessionId, { id: quote.id, title: recordTitle({ kind: "work", quote, agentName: cards.agentNames?.[quote.agentId] }), expiresAt: quote.expiresAt,
       job: workJobId(quote.agentId, quote.job.task), action: quote.action }, latest);
@@ -368,7 +369,7 @@ function Details({ card, children }: { readonly card: ShortCard; readonly childr
 type Phase =
   | { readonly kind: "asking" }
   | { readonly kind: "working"; readonly since: number }
-  | { readonly kind: "done"; readonly words: string }
+  | { readonly kind: "done"; readonly words: string; readonly pending?: true }
   | { readonly kind: "failed"; readonly message: string; readonly code: string | null; readonly reached: number };
 
 /** Where the steps are: which step the main process's latest word names. */
@@ -451,7 +452,7 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
   const ended = finished.get(ask.id);
   // A card drawn again (another chat and back, a reload) while its yes is under way picks up there: no buttons, the note,
   // and the outcome when the request ends.
-  const [phase, setPhase] = useState<Phase>(ended ? (ended.ok ? { kind: "done", words: ended.words } : { kind: "failed", message: ended.words, code: null, reached: 0 })
+  const [phase, setPhase] = useState<Phase>(ended ? (ended.ok ? { kind: "done", words: ended.words, pending: ended.pending } : { kind: "failed", message: ended.words, code: null, reached: 0 })
     : ask.underWay === true ? { kind: "working", since: ask.underWaySince ?? Date.now() } : { kind: "asking" });
   const [declined, setDeclined] = useState(false);
   const steps = plannedSteps(ask);
@@ -467,6 +468,13 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
   const viewUnderWay = useRef(false);
   const underWayAnswer = useRef(false);
   if (ask.underWay === true) viewUnderWay.current = true;
+  /** The change went through. A service that is not on offer yet is never called live, and its past card keeps no reason that ends. */
+  const done = (outcome: MarketOfferOutcome): void => {
+    const live = (ask.kind === "new" || ask.kind === "back") && outcome.pending !== true;
+    finished.set(ask.id, outcome);
+    noteChatCardOutcome(ask.id, live ? "live" : "answered", outcome.pending === true ? undefined : outcome.words);
+    setPhase({ kind: "done", words: outcome.words, pending: outcome.pending });
+  };
   const yes = async (): Promise<void> => {
     if (!guard.take()) return;
     reached.current = 0;
@@ -478,10 +486,8 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
         underWayAnswer.current = true;
         return;
       }
-      const words = doneWords(ask);
-      finished.set(ask.id, { ok: true, words });
-      noteChatCardOutcome(ask.id, ask.kind === "new" || ask.kind === "back" ? "live" : "answered", words);
-      setPhase({ kind: "done", words });
+      const told = ask.kind === "new" || ask.kind === "back" ? await readOfferOutcome(ask.id) : null;
+      done(told?.ok === true && told.pending === true ? told : { ok: true, words: doneWords(ask) });
     } catch (failure) {
       setPhase({
         kind: "failed",
@@ -516,9 +522,7 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
       if (outcome === null) {
         setPhase({ kind: "failed", message: "This request ended. Check the service in Market.", code: null, reached: last });
       } else if (outcome.ok) {
-        finished.set(ask.id, { ok: true, words: outcome.words });
-        noteChatCardOutcome(ask.id, ask.kind === "new" || ask.kind === "back" ? "live" : "answered", outcome.words);
-        setPhase({ kind: "done", words: outcome.words });
+        done(outcome);
       } else {
         finished.set(ask.id, { ok: false, words: outcome.words });
         setPhase({ kind: "failed", message: outcome.words, code: null, reached: last });
@@ -527,6 +531,17 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase.kind, waiting, ask.id]);
+  // Not on offer yet: read again until it is, or until Market says why it stopped.
+  const waits = phase.kind === "done" && phase.pending === true ? phase.words : null;
+  useEffect(() => {
+    if (waits === null) return undefined;
+    let live = true;
+    void readOfferOutcome(ask.id).then((outcome) => {
+      if (live && outcome?.ok === true && (outcome.pending !== true || outcome.words !== waits)) done(outcome);
+    });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waits, now, ask.id]);
   // Market refused after the wait: the request is back with the reason, and Retry is offered as for any refusal.
   useEffect(() => {
     if (phase.kind !== "working" || !waiting || ask.underWay === true || !viewUnderWay.current) return;
@@ -546,6 +561,7 @@ export function ChatOfferCard({ ask, waiting, onDecide, onOpenMarket }: {
       <ShortFigures card={card} />
       {ask.roomSetup && <p className="market-muted">{ask.roomSetup.downloadBytes > 0 ? "Downloads the job room once. " : ""}Paid hires run in a sealed job room, away from your files.{ask.roomSetup.switchOn ? " Turns on Take jobs for this computer." : ""}</p>}
       {ask.funding?.approvalText != null && phase.kind === "asking" && <p className="market-warn">{ask.funding.approvalText}</p>}
+      {phase.kind === "asking" && usdcMissingNote(ask.quote) !== null && <p className="market-warn">{usdcMissingNote(ask.quote)}</p>}
       {stale && phase.kind === "asking" && <p className="market-muted">These figures are a few minutes old. Saying yes reads them again first.</p>}
       {/* What a yes makes public is said before every yes: while it is asked, and with a Retry while it still waits. Once
           done, the outcome says whether it is listed (0.1.19 rounds 2 and 3). */}

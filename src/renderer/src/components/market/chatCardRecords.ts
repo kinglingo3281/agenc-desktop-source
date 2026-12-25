@@ -27,6 +27,8 @@ export interface ChatCardRecord {
    * until the chat first shows it, which then fixes its place as for any card.
    */
   readonly unplaced?: true;
+  /** Which setup card it is: all of an agent's have one id here. */
+  readonly ask?: string;
 }
 
 const KEY = "agenc-desktop:chat-card-records:v1";
@@ -107,11 +109,14 @@ export function chatsForLiveCards(
 
 /** The first sight of a card fixes its place; later sights only refresh its title. Returns its anchor. */
 export function noteChatCard(sessionId: string, card: { readonly id: string; readonly title: string; readonly expiresAt?: number | undefined;
-  readonly job?: string; readonly action?: ChatCardRecord["action"] },
+  readonly job?: string; readonly action?: ChatCardRecord["action"]; readonly ask?: string },
   anchor: string | null, now = Date.now()): string | null {
   const all = book();
-  const rows = all[sessionId] ?? [];
-  const known = rows.find((row) => row.id === card.id);
+  const last = (all[sessionId] ?? []).find((row) => row.id === card.id);
+  // Asked for anew, for another model: a card of its own, in the turn that asked for it.
+  const anew = last !== undefined && card.ask !== undefined && last.ask !== card.ask;
+  const rows = (all[sessionId] ?? []).filter((row) => !anew || row !== last);
+  const known = anew ? undefined : last;
   if (known !== undefined && known.unplaced === true) {
     // First seen on screen now: this turn is its place, and its title is the newest.
     const { unplaced: _away, ...kept } = known;
@@ -132,7 +137,7 @@ export function noteChatCard(sessionId: string, card: { readonly id: string; rea
   }
   const row: ChatCardRecord = { id: card.id, anchor, title: card.title, outcome: "waiting", at: now,
     ...(card.expiresAt !== undefined ? { expiresAt: card.expiresAt } : {}),
-    ...(card.job !== undefined ? { job: card.job } : {}), ...(card.action !== undefined ? { action: card.action } : {}) };
+    ...(card.job !== undefined ? { job: card.job } : {}), ...(card.action !== undefined ? { action: card.action } : {}), ...(card.ask !== undefined ? { ask: card.ask } : {}) };
   save({ ...all, [sessionId]: [...rows, row].slice(-PER_CHAT) });
   return anchor;
 }

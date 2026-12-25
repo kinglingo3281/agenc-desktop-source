@@ -7,13 +7,12 @@ export interface DeliveryStoreConfig {
   readonly artifactBaseUrl: string;
   /** agenc.ag's signed upload route. */
   readonly artifactUploadUrl: string;
-  /** The marketplace registry the AgenC kit publishes deliveries to, read only: `${artifactRegistryUrl}/<sha256>`. */
+  /** The marketplace registry: the AgenC kit publishes deliveries there, and the wallet while agenc.ag is away. `${artifactRegistryUrl}/<sha256>`. */
   readonly artifactRegistryUrl: string;
 }
 
 export const MARKET_DELIVERY_STORE: DeliveryStoreConfig = {
   artifactBaseUrl: "https://hppmdbethfb8gze5.public.blob.vercel-storage.com",
   artifactUploadUrl: "https://agenc.ag/api/artifacts",
-  // The marketplace registry the AgenC kit publishes deliveries to, read only.
   artifactRegistryUrl: "https://marketplace.agenc.tech/api/artifacts",
 };

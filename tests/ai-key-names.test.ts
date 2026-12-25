@@ -8,10 +8,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("electron", () => ({ app: { isPackaged: false, isReady: () => true, getPath: () => "/unused", getVersion: () => "test" }, shell: {},
   safeStorage: { isEncryptionAvailable: () => false } }));
 import { createCliBridgeFields, runAgencCli, runJsonAuthCommand } from "../src/main/daemon/cli.js";
-import { PROVIDER_KEY_SLOTS, withoutAiKeys } from "../src/main/providerEnvOverrides.js";
+import { HIDDEN_KEY_NAMES, withoutAiKeys } from "../src/main/providerEnvOverrides.js";
 import { providerSecrets } from "../src/main/web/machine.js";
 
-const all = Object.fromEntries([...PROVIDER_KEY_SLOTS].map((name) => [name, `invented-${name.toLowerCase()}`]));
+const all = Object.fromEntries([...HIDDEN_KEY_NAMES].map((name) => [name, `invented-${name.toLowerCase()}`]));
 let folder = "";
 afterEach(() => { vi.unstubAllEnvs(); if (folder) rmSync(folder, { recursive: true, force: true }); folder = ""; });
 

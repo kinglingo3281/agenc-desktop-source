@@ -8,7 +8,7 @@
  * Words only, from the wallet's own figures in cents: nothing here decides,
  * sends or checks anything, and no SOL is named.
  */
-import { approvalPayerName, receiptAmount, usdcSellerFigures } from "../../shared/market.js";
+import { approvalPayerName, receiptAmount, usdcMissingNote, usdcSellerFigures } from "../../shared/market.js";
 import type { ApprovalView, EarnFundingQuote, Money } from "../../vendor/agenc-wallet/types.js";
 import { formatUsd, exactAmount } from "../../vendor/agenc-wallet/format.js";
 import type { WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
@@ -198,12 +198,12 @@ export function setupFigures(quote: EarnFundingQuote): CardFigures | null {
 export function offerFigures(quote: EarnFundingQuote): CardFigures | null {
   const tokenSetup = usdcSellerFigures(quote);
   if (tokenSetup) {
-    const { moves, accountRent } = tokenSetup;
+    const { moves, accountRent } = tokenSetup, missing = usdcMissingNote(quote);
     const price = quote.sellerFunding?.price ?? quote.offerPrice;
     const lines = [...(price ? [{ label: "Price per hire", amount: price.mint || price.usdCents == null ? receiptAmount(price) : formatUsd(price.usdCents) }] : []),
       ...tokenSetup.lines];
     const words = [`Moves ${moves} from your main balance`, ...lines.map(line => `${line.label} ${line.amount}`),
-      ...(accountRent ? [`${accountRent.label} ${accountRent.amount}`] : [])].join(". ") + ".";
+      ...(accountRent ? [`${accountRent.label} ${accountRent.amount}`] : [])].join(". ") + "." + (missing === null ? "" : " " + missing);
     return { moves, from: "your main balance", lines, words };
   }
   const figures = setupFigures(quote);

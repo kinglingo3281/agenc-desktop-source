@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "arch": "aarch64",
   "kernel": {
     "file": "Image",
@@ -13,6 +13,6 @@
   "rootfs": {
     "file": "rootfs.squashfs",
     "bytes": 469979136,
-    "sha256": "dfe687d00a5b843f5d73fbeb11b661fec232865ba8cea67ac5a1107ca0a79474"
+    "sha256": "d7b42be125495837dcec5df1f9bd35bb6b07ce27b67114b72e0371ec1161a31d"
   }
 }

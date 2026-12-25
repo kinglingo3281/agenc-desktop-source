@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hermesOwnFrom, ownKeyReaders, readHermesOwn } from "./ownKeys.js";
 import type { SellerEnv } from "./shellEnv.js";
+import { roomBytes, startingModels } from "../../../shared/paidModels.js";
+import { acpFirstCallPrices } from "../jobRoom/acp/profiles.js";
 import { HERMES_GUEST_MODEL, decodeHermesCredential, encodeHermesCredential, hermesFirstCallPrice, hermesJobProfile } from "../jobRoom/acp/hermesJob.js";
 import { acpProxy } from "../jobRoom/acp/proxy.js";
 import { verifyAcpLogin } from "../jobRoom/acp/verification.js";
@@ -108,13 +110,16 @@ describe("through the login shell's variables and the saved credential", () => {
 
 describe("the job's profile, credential and budget", () => {
   it("prices a model from Core's rows (ticks per token) and holds the first call at the dearer rate", () => {
-    expect(hermesJobProfile("deepseek", "deepseek-v4-pro")).toMatchObject({ input: 13200, cached: 440, output: 39600, context: 131072,
+    expect(hermesJobProfile("deepseek", "deepseek-v4-pro")).toMatchObject({ paid: { id: "deepseek-v4-pro", rates: { input: 13200, cached: 440, output: 39600 } },
       url: "https://api.deepseek.com/v1/chat/completions" });
-    expect(hermesJobProfile("deepseek", "deepseek-flash")).toMatchObject({ input: 3000, cached: 60, output: 12000 });
-    expect(hermesJobProfile("nous", "whatever")).toMatchObject({ model: "qwen/qwen3-32b", input: 800, output: 2800 });
+    // An older name of the same model is asked for by its name of today.
+    expect(hermesJobProfile("deepseek", "deepseek-v4-flash")).toMatchObject({ model: "deepseek-v4-flash", paid: { id: "deepseek-flash", rates: { input: 3000, cached: 60, output: 12000 } } });
+    expect(hermesJobProfile("nous", "whatever")).toMatchObject({ paid: startingModels.hermes.model });
+    expect(acpFirstCallPrices.hermes).toEqual(hermesFirstCallPrice(hermesJobProfile("nous", null)!));
     expect(hermesJobProfile("deepseek", "unpriced")).toBeNull();
     expect(hermesJobProfile("anthropic", "claude")).toBeNull();
-    expect(hermesFirstCallPrice(hermesJobProfile("deepseek", "deepseek-v4-pro")!)).toEqual({ baseTicks: 131072 * 39600, tokenHold: 131072, inputTicksPerByte: 0 });
+    // What Hermes itself sends, and an answer of 8,192 tokens.
+    expect(hermesFirstCallPrice(hermesJobProfile("deepseek", "deepseek-v4-pro")!)).toMatchObject({ baseTicks: roomBytes.hermes * 13200 + 8192 * 39600, inputTicksPerByte: 13200 });
   });
   it("keeps a plain key as Nous's, and refuses a credential that was changed", () => {
     expect(encodeHermesCredential("nous", null, NOUS)).toBe(NOUS);
@@ -132,7 +137,7 @@ describe("the room proxy follows the provider and sends the key to its own endpo
   const credential = encodeHermesCredential("deepseek", "deepseek-v4-pro", DS)!;
   const request = (over: Record<string, unknown> = {}) => ({ method: "POST", host: "127.0.0.1:18321", path: "/v1/chat/completions",
     authorization: "Bearer room-placeholder", body: { model: HERMES_GUEST_MODEL, messages: [{ role: "user", content: "Hello" }], stream: false }, ...over });
-  const completion = () => new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Welcome" } }],
+  const completion = (model = "deepseek-v4-pro") => new Response(JSON.stringify({ model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Welcome" } }],
     usage: { prompt_tokens: 15, completion_tokens: 2, total_tokens: 17 } }));
   it("posts to DeepSeek's chat endpoint with the real model, the real key, and prices the call by the model's rates", async () => {
     const sent: { url: string; body: string; auth: string }[] = [];
@@ -145,9 +150,16 @@ describe("the room proxy follows the provider and sends the key to its own endpo
     expect(sent[0]!.url).toBe("https://api.deepseek.com/v1/chat/completions");
     expect(sent[0]!.auth).toBe("Bearer " + DS);
     expect(JSON.parse(sent[0]!.body).model).toBe("deepseek-v4-pro");
+    // DeepSeek thinks by itself and then wants its reasoning back with every tool result, which the room never has.
+    expect(JSON.parse(sent[0]!.body).thinking).toEqual({ type: "disabled" });
     expect(reply.body).not.toContain(DS);
     // 15 in and 2 out at 13200 and 39600 ticks per token: 277,800 ticks = $0.0000278, so the last reported usage is that in dollars.
     expect(used.at(-1)).toBeCloseTo((15 * 13200 + 2 * 39600) / 1e10, 12);
+  });
+  it("asks Nous Portal's model for nothing about thinking, as before", async () => {
+    const send = vi.fn(async (_url: unknown, _init: RequestInit) => completion(startingModels.hermes.model.id));
+    expect((await acpProxy("hermes", NOUS, 750, new AbortController().signal, send as never).request(request())).status).toBe(200);
+    expect(JSON.parse(String(send.mock.calls[0]![1].body))).not.toHaveProperty("thinking");
   });
   it("refuses any other host, path, authorization or model name from the room, and a call the budget cannot hold", async () => {
     const send = vi.fn(async () => completion());
@@ -156,8 +168,8 @@ describe("the room proxy follows the provider and sends the key to its own endpo
       { authorization: "Bearer " + DS }, { body: { model: "deepseek-v4-pro", messages: [{ role: "user", content: "x" }] } }])
       expect((await proxy().request(request(bad))).status).toBe(403);
     expect(send).not.toHaveBeenCalled();
-    // $0.15 of room money cannot hold one DeepSeek V4 Pro call (131072 tokens at the output rate is $0.52).
-    expect((await acpProxy("hermes", credential, 15, new AbortController().signal, send as never).request(request())).status).toBe(502);
+    // 3 cents of room money do not hold the least answer of DeepSeek V4 Pro (8,192 tokens are 3.2 cents).
+    expect((await acpProxy("hermes", credential, 3, new AbortController().signal, send as never).request(request())).status).toBe(502);
     expect(send).not.toHaveBeenCalled();
     expect(() => acpProxy("hermes", "hermes.AAAA", 750, new AbortController().signal, send as never)).toThrow();
   });

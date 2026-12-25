@@ -85,11 +85,11 @@ it("manages isolated Telegram personas with local account confirmation, safe tok
           win.setContentSize(1000,900);await reset();const tabFocus=[];for(let n=0;n<14;n++){await key('Tab');tabFocus.push((await snap()).focusInside)}await js('document.querySelector("#outside").focus();');const background=await snap();await key('Escape');const escaped=await snap();await click('#launch');win.webContents.focus();for(const type of['mouseMove','mouseDown','mouseUp'])win.webContents.sendInputEvent({type,button:'left',clickCount:1,x:3,y:3});await wait();const outside=await snap();
           await reset();await click('button','+ New agent');await input('input[type=password]','123456789:unsubmitted_fixture_token');await click('[aria-label="Close Telegram agents"]');await click('#launch');await click('button','+ New agent');const reopened=await snap();
           await reset({empty:true,oauth:true});await click('[aria-label="Agent provider"]');
-          const presetHidden=await js('return !document.querySelector("[role=listbox]").textContent.includes("Venice")');
+          const nativeListed=await js('const text=document.querySelector("[role=listbox]").textContent;return text.includes("Venice AI")&&text.includes("abliteration.ai")');
           await click('[role=option]','OpenAI');await click('[aria-label="Agent model"]');
           const oauthModels=await js('return document.querySelector("[role=listbox]").textContent');await key('Escape');
           await input('[aria-label="Model ID"]','gpt-5.2');const oauthInvalid=await snap();
-          const result='TELEGRAM_AGENTS_RESULT:'+JSON.stringify({presetHidden,oauthModels,oauthInvalid,initial,emptyOpen,emptyCancelled,research,dirty,stopped,menu,menuEscaped,menuOutside,filled,held,linking,linkActions,candidate,confirmed,started,replacementDraft,replacementCancelled,replaced,relinkConfirm,relinked,cancelledLink,removeConfirm,removeCancelled,removed,expired,refreshed,invalidUrl,failed,oldCore,ipcTokenError,refreshFailure,retryRecovered,pollRecovered,stale,appearances,desktopLayouts,tabFocus,background,escaped,outside,reopened,network,errors})+'\n';
+          const result='TELEGRAM_AGENTS_RESULT:'+JSON.stringify({nativeListed,oauthModels,oauthInvalid,initial,emptyOpen,emptyCancelled,research,dirty,stopped,menu,menuEscaped,menuOutside,filled,held,linking,linkActions,candidate,confirmed,started,replacementDraft,replacementCancelled,replaced,relinkConfirm,relinked,cancelledLink,removeConfirm,removeCancelled,removed,expired,refreshed,invalidUrl,failed,oldCore,ipcTokenError,refreshFailure,retryRecovered,pollRecovered,stale,appearances,desktopLayouts,tabFocus,background,escaped,outside,reopened,network,errors})+'\n';
           // Large layout matrices can backpressure stdout; quit only after the complete result drains.
           await new Promise((resolve,reject)=>process.stdout.write(result,error=>error?reject(error):resolve()));
         }catch(error){process.stderr.write(String(error.stack||error)+'\n'+JSON.stringify(errors));app.exit(1);return}finally{if(!win.isDestroyed())win.destroy()}app.quit();});
@@ -104,7 +104,8 @@ it("manages isolated Telegram personas with local account confirmation, safe tok
     const line = output.split("\n").find(row => row.startsWith("TELEGRAM_AGENTS_RESULT:"));
     if (!line) throw Error("Missing Telegram UI output: " + output);
     const r = JSON.parse(line.slice("TELEGRAM_AGENTS_RESULT:".length));
-    expect(r.presetHidden).toBe(true);
+    // Venice and abliteration.ai are native providers, offered like every other one.
+    expect(r.nativeListed).toBe(true);
     expect(r.oauthModels).toContain("GPT-5.5");
     expect(r.oauthModels).not.toContain("GPT-5.2");
     expect(r.oauthInvalid.error).toContain("requires an OpenAI API key");

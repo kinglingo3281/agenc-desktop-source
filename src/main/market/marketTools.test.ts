@@ -30,6 +30,7 @@ import {
 } from "./marketTools.js";
 import { MAX_OPEN_CALLS, type MarketOffersApi, type OfferToolArgs } from "./marketOffers.js";
 import { BOOK_FULL, BOOK_UNREADABLE, callKey, MarketCallBook, NOT_SAVED } from "./marketCalls.js";
+import { repositoryUnread } from "./jobRoom/repository.js";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,7 +144,7 @@ describe("market tools on the session tool server", () => {
       return { job: { ...job("job_1", "waiting", null), kind: "request", price }, approval: null };
     }), calls: new MarketCallBook(null) }, { guidanceInDescriptions });
     const post = (await client.listTools()).tools.find(tool => tool.name === "market_post")!;
-    expect(MARKET_TOOL_POINTER).toMatch(/market_post.*USDC/);
+    expect(MARKET_TOOL_POINTER).toContain("market_post: post a job");
     expect(post.description).toContain("reward_usdc");
     expect(post.inputSchema.properties).toMatchObject({
       currency: { enum: ["SOL", "USDC"] }, reward_usdc: { type: "string" }, reward_usd: { type: "number" },
@@ -926,7 +927,7 @@ describe("market_balance", () => {
     expect(run).toHaveBeenCalledWith("agent_1", create, expect.anything());
     const setup = await client.callTool({ name: "market_work", arguments: { action: "setup", agent: "dsh" } });
     expect(textOf(setup)).toMatchObject({ outcome: "waiting", message: expect.stringContaining("dsh login") });
-    expect(request).toHaveBeenCalledExactlyOnceWith("agent_1", "dsh");
+    expect(request).toHaveBeenCalledExactlyOnceWith("agent_1", "dsh", undefined);
   });
 
   it("lets the chat's agent manage its own services with market_offer, as the agent its connection acts for", async () => {
@@ -950,6 +951,9 @@ describe("market_balance", () => {
       "Every change needs the user's approval. Tell the user what you asked for, its price and what it costs", MARKET_ONLY_WALLET]) {
       expect(listed.description).toContain(said);
     }
+    // What a job on code gets, and the size a job is given back for.
+    expect(listed.description).toContain("asks in its description and inputs for a link to a public GitHub repository of at most 48 MB, and the job gets that code.");
+    expect(repositoryUnread({ owner: "octo", name: "hello" })).toContain("public and at most 48 MB.");
     expect(listed.description).not.toContain("—");
     expect(MARKET_TOOL_POINTER).toContain("market_offer");
     expect(MARKET_TOOL_INSTRUCTIONS).toContain("market_offer manages the services this agent offers");

@@ -6,11 +6,11 @@
   "ship": true,
   "source": {
     "repository": "tetsuo-ai/agenc-protocol",
-    "commit": "dcfb04ed01057e7ec9dbd7141a793218d4ac2fd0"
+    "commit": "65140edd7142f91dbeadf023cd738c85c56bc0b3"
   },
   "bundle": {
-    "sha256": "6e8b867ca26de740f1b45d7e5e40574a874a995149b0eb5cef700c2d68198372",
-    "bytes": 7373801
+    "sha256": "dbfa83456caba34c09007c91668b95ae65d6576d8b4bf6d7e3463fd5d7ba2b28",
+    "bytes": 7454897
   },
   "client": {
     "business-manifest.ts": "73121e99854e841c5d593e2f18048f360ae0e2df2e7eac4632bb8979293c8117",
@@ -33,18 +33,18 @@
     "listing-methods.ts": "1eef20e4bf2fd55b516dc990832312cc1e0f2a539796aabfd4b70ba6e062556c",
     "money-operations.ts": "471aba09173a19b3f5a8826cd0a9ca82529713117054efc81bdf53e4fb38b4a0",
     "owner-guard.ts": "077119b993d9b6a720ddb59f7f131e8d5daf4dc9c1346da3a12de15dd2cddc03",
-    "protocol.ts": "7373b6337a7c41047d718bd1050749d97cc869af1eef7467f6fc46a97594b172",
+    "protocol.ts": "6928f8015ffe5be3f3cf48098dd685c6fa7c8253f3c51c44adb16d2e24e25cf6",
     "provider-heartbeat.ts": "fbe492c64dd9dec7b950544c69f22896a0a990e22b71360cb4b366db78371b3b",
     "purchase-input.ts": "658994b2e0e4b352cd96f73fada02e63b0f82d1885864cc8169184f0848d71b5",
     "reviews.ts": "4c03bf49db5a17e3a86db0ede647fb962006b3cc45e4c416f144881c13af84bb",
     "room-exchange.ts": "5ac53f19736ce827a4cb4a11953faa28fea44da83f28822d51a477d204c8c1e0",
-    "seller-terms.ts": "c1f1415e84697c4f3501046a8d517ba0fc2e3d80f3dbde6b8802b226bf881bd9",
+    "seller-terms.ts": "156a4cb709d6845059c9f9c7d7ef76bbcb46d9970ababdbe01745fe848f1c192",
     "service-lock.ts": "a451a6dc0d9eaf6ff9c59c96227336d59c689f8a2895e11b819745d453b20a9c",
     "socket-client.ts": "2a4b3c25d29e041e705b0ba725c185e47d3b1b43dd1d7590bff3abea73485960",
     "task-review.ts": "ccd97a21e81cb557682a29c297addb96c18856feeb471182edf6e91a5a7b8d38",
     "tool-input.ts": "764e94a806bdab84db328fa2e8361b9ad5ac1279b5ac03a2fb76a7377e299451",
     "tools.ts": "bc83a56d421dabc3068e5ec127f87c87207c1fde156fb168bc0052f2b901e888",
-    "types.ts": "c3edac96c9865a6ea5675ca071fbaca622c0283b21a9fb84eb0f75712241d816",
+    "types.ts": "c3184dfa757302ce67fe180cda8e19dbf46c6b2695a53f8bd49d6fb72879d9bd",
     "unlock.ts": "9ca35b4b8979289121039836223f765f94e741d00c388546b0c8052dd937dd17",
     "windows-pipe.ts": "411fd7de8f76c858d0402e832783b805f0b49fbfe7a0bd2d1278c532d8aefe9a"
   }

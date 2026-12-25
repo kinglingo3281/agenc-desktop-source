@@ -10,15 +10,19 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Reac
 
 import type {
   GrokOauthProgress,
+  LocalModelDetail,
   ProviderStatusEntry,
 } from "../../../shared/types.js";
 import type { LockedProviderKeys } from "../../../shared/market.js";
 import type { WithheldProviderKey } from "../../../shared/withheldProviderKey.js";
+import type { VeniceKeyAdoption } from "../../../shared/veniceProvider.js";
 import { PROVIDER_CATALOG, type ProviderMeta } from "../providerCatalog.js";
+import { veniceKeyOffer } from "../veniceKeyOffer.js";
 import { describeProbeError } from "../probeErrorText.js";
 import { cleanIpcError } from "../settingsData.js";
 import { ModelPickerDialog, type PickerModel } from "./ModelPickerDialog.js";
 import { modelsForProvider } from "../modelCatalog.js";
+import { onLiveModelsStale } from "../liveModelCache.js";
 import {
   modelsForPicker,
   providerHasAuthoritativeModelDiscovery,
@@ -100,7 +104,12 @@ export interface ProvidersPaneApi {
     provider: string,
     url: string,
     authEnvVar: string,
-  ) => Promise<{ readonly ok: boolean; readonly models: readonly string[]; readonly error?: string }>;
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly models: readonly string[];
+    readonly error?: string;
+    readonly details?: Readonly<Record<string, LocalModelDetail>>;
+  }>;
   /** Local servers: probe the URL, list its models. */
   readonly onProbeLocal: (
     provider: string,
@@ -110,9 +119,13 @@ export interface ProvidersPaneApi {
   readonly onSaveLocalUrl: (provider: string, url: string) => Promise<void>;
   /** Saved endpoints, rather than the catalog's first-run defaults. */
   readonly localBaseUrls?: Readonly<Record<string, string>>;
-  /** The Custom-endpoint slot's current base URL (config), for presets. */
+  /** The Custom endpoint's current base URL (config). */
   readonly compatBaseUrl: string | null;
-  readonly compatEntry: ProviderStatusEntry | undefined;
+  /**
+   * Copies the Custom endpoint's saved key to Venice AI, in main, where the
+   * old Venice preset left it (main checks every condition again).
+   */
+  readonly onAdoptVeniceKey?: () => Promise<VeniceKeyAdoption>;
   /** Current default provider/model + setter (app settings). */
   readonly defaultProvider: string;
   readonly defaultModel: string;
@@ -144,6 +157,9 @@ function validServerUrl(value: string): boolean {
   } catch { return false; }
 }
 
+const offersVeniceKey = (api: ProvidersPaneApi, providerId: string, entry: ProviderStatusEntry | undefined): boolean =>
+  api.onAdoptVeniceKey !== undefined && veniceKeyOffer({ providerId, entry, storedKeys: api.storedKeys, withheldKeys: api.withheldKeys, compatBaseUrl: api.compatBaseUrl });
+
 function ProviderRow({
   meta,
   entry,
@@ -172,12 +188,18 @@ function ProviderRow({
     readonly ok: boolean;
     readonly models: readonly string[];
     readonly error?: string;
+    readonly details?: Readonly<Record<string, LocalModelDetail>>;
   } | null>(null);
+  // Bumped when a setting this card's listing depends on changes (OpenRouter's
+  // zero data retention), so the card reads its models again.
+  const [listingGeneration, setListingGeneration] = useState(0);
+  useEffect(() => onLiveModelsStale((providerId) => {
+    if (providerId === meta.id) setListingGeneration((generation) => generation + 1);
+  }), [meta.id]);
   const [probing, setProbing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const isPreset = meta.kind === "preset";
-  const presetActive = isPreset && api.compatBaseUrl !== null && meta.presetBaseUrl !== undefined &&
-    normalizedUrl(api.compatBaseUrl) === normalizedUrl(meta.presetBaseUrl);
+  const [adoptingKey, setAdoptingKey] = useState(false);
+  const adoptingKeyRef = useRef(false);
   const auth = useProviderAuth(isSelectableAuthProvider(meta.id) ? meta.id : null,
     `${api.credentialGeneration}:${api.openaiCredentialGeneration}:${api.grokAccount}:${api.openaiAccount}`,
     open || pickerOpen, api.onAuthChanged);
@@ -225,19 +247,16 @@ function ProviderRow({
   const cloudReady =
     (meta.oauth === undefined || (auth.state?.effectiveMode != null && !auth.loading && !auth.saving)) &&
     allowByokProbe &&
-    (!isPreset || presetActive) &&
     meta.listModelsUrl !== undefined &&
     envVarForEffect !== undefined &&
     (entry?.usable === true ||
       api.storedKeys.includes(envVarForEffect));
-  // Shared-slot secrets must never be sent to a preset merely because its
-  // card rendered. Only the active preset may probe its fixed hosted endpoint.
   const localReady = meta.kind === "local" && validServerUrl(configuredLocalUrl);
   const credentialRevision = providerProbeCredentialRevision(
     meta.id,
     api.credentialGeneration,
     api.openaiCredentialGeneration,
-  ) + `:${auth.state?.preference ?? "unknown"}:${auth.state?.effectiveMode ?? "unknown"}:${meta.kind === "local" ? configuredLocalUrl : isPreset ? api.compatBaseUrl : ""}`;
+  ) + `:${auth.state?.preference ?? "unknown"}:${auth.state?.effectiveMode ?? "unknown"}:${meta.kind === "local" ? configuredLocalUrl : ""}:${listingGeneration}`;
   useEffect(() => {
     if (!grokOauthCatalog) return;
     // A BYOK request may still be in flight when login finishes. Ignore its
@@ -324,7 +343,7 @@ function ProviderRow({
   // an old ChatGPT sign-in must not show the card as connected.
   const usable = (meta.oauth !== undefined || meta.keyOnlyNote !== undefined) && auth.state !== null
     ? auth.state.effectiveMode !== null : entry?.usable === true;
-  const isDefault = api.defaultProvider === (isPreset ? "openai-compatible" : meta.id) && (!isPreset || presetActive);
+  const isDefault = api.defaultProvider === meta.id;
   const oauthAccount =
     meta.oauth?.flow === "grok"
       ? api.grokAccount
@@ -348,13 +367,9 @@ function ProviderRow({
   const selectedAvailable = shownMethod === "oauth" ? auth.state?.available.oauth === true : auth.state?.available.apiKey === true;
   const selectedActive = auth.state !== null && auth.state.preference === shownMethod && auth.state.effectiveMode === shownMethod;
 
-  // A preset is "connected" when the shared slot points at ITS base URL
-  // and the slot's provider is usable.
-  const compatEntry = isPreset ? api.compatEntry : undefined;
   const state: "connected" | "off" | "busy" = oauthBusy
     ? "busy"
-    : (isPreset ? presetActive && compatEntry?.usable === true : usable) ||
-        oauthActive
+    : usable || oauthActive
       ? "connected"
       : "off";
 
@@ -379,6 +394,7 @@ function ProviderRow({
       contextWindow: entry.contextWindow,
     })),
     discovered: localModels,
+    ...(probe?.ok === true && probe.details !== undefined ? { discoveredDetails: probe.details } : {}),
     discoveryCurrent: !grokOauthCatalog && probe?.ok === true,
   });
 
@@ -387,6 +403,7 @@ function ProviderRow({
       readonly ok: boolean;
       readonly models: readonly string[];
       readonly error?: string;
+      readonly details?: Readonly<Record<string, LocalModelDetail>>;
     }>,
     clear = false,
   ): Promise<void> => {
@@ -436,7 +453,7 @@ function ProviderRow({
     setSavingUrl(true);
     setServerError(null);
     try {
-      await api.onSaveLocalUrl(isPreset ? "openai-compatible" : meta.id, normalizedUrl(url));
+      await api.onSaveLocalUrl(meta.id, normalizedUrl(url));
       if (mountedRef.current) setSavedUrl(normalizedUrl(url));
     } catch {
       if (mountedRef.current) setServerError("Could not save the server. Try again.");
@@ -461,11 +478,29 @@ function ProviderRow({
       if (mountedRef.current) setRemovingKey(false);
     }
   };
-  const connectionBusy = auth.saving || oauthBusy || removingKey;
-  const spendProvider = isPreset ? "openai-compatible" : meta.id;
+  const adoptVeniceKey = async (): Promise<void> => {
+    if (adoptingKeyRef.current || api.onAdoptVeniceKey === undefined) return;
+    adoptingKeyRef.current = true;
+    setAdoptingKey(true);
+    setKeyError(null);
+    try {
+      const result = await api.onAdoptVeniceKey();
+      if (!result.ok && mountedRef.current) setKeyError(result.error);
+    } catch {
+      if (mountedRef.current) setKeyError("Could not copy the key. Try again.");
+    } finally {
+      adoptingKeyRef.current = false;
+      if (mountedRef.current) setAdoptingKey(false);
+    }
+  };
+  const connectionBusy = auth.saving || oauthBusy || removingKey || adoptingKey;
+  // The old Venice preset left its key in the Custom endpoint's slot. While
+  // that endpoint still points to Venice, offer the same key here.
+  const offerVeniceKey = offersVeniceKey(api, meta.id, entry);
+  const spendProvider = meta.id;
   const localEndpointCurrent = meta.kind !== "local" || normalizedUrl(localUrl) === normalizedUrl(configuredLocalUrl) || normalizedUrl(localUrl) === savedUrl;
   const authVerified = meta.oauth === undefined || auth.state?.effectiveMode != null;
-  const canPickModels = isPreset ? presetActive : authVerified && localEndpointCurrent && (usable || oauthActive || stored || localModels.length > 0);
+  const canPickModels = authVerified && localEndpointCurrent && (usable || oauthActive || stored || localModels.length > 0);
 
   const activationHint = selectedActive ? "Active for new sessions" : !selectedAvailable && !auth.loading
     ? shownMethod === "oauth" ? "Sign in first" : "Add a key first"
@@ -505,7 +540,7 @@ function ProviderRow({
                 setOpen(true);
               } else if (meta.oauth?.flow === "openai") {
                 setOpen(true);
-              } else if (meta.kind === "local" || isPreset) setOpen(true);
+              } else if (meta.kind === "local") setOpen(true);
               else if (envVar !== undefined) api.onSetKey(meta.id, envVar);
               else setOpen(true);
             }}
@@ -516,11 +551,9 @@ function ProviderRow({
                 ? "Choose connection"
                 : meta.kind === "local"
                   ? "Detect"
-                  : isPreset
-                    ? "Set up"
-                    : envVar !== undefined
-                      ? "Add key"
-                      : "Open"}
+                  : envVar !== undefined
+                    ? "Add key"
+                    : "Open"}
           </span>
         )}
         <svg
@@ -621,10 +654,8 @@ function ProviderRow({
             />
           )}
 
-          {/* API key path (every cloud provider has one). Presets render
-              their own slot-key line further down — without this guard
-              they showed the same OPENAI_COMPATIBLE_API_KEY twice. */}
-          {shownMethod === "api-key" && (meta.kind !== "local" || meta.id === "openai-compatible") && !isPreset && envVar !== undefined && (
+          {/* API key path (every cloud provider has one). */}
+          {shownMethod === "api-key" && (meta.kind !== "local" || meta.id === "openai-compatible") && envVar !== undefined && (
             <div className="prov-line prov-key-line">
               <div className="prov-line-text">
                 <div className="prov-line-title" title={envVar}>API key</div>
@@ -652,59 +683,26 @@ function ProviderRow({
             </div>
           )}
 
-          {isPreset && meta.presetBaseUrl !== undefined && (
-            <>
-              <div className="prov-line">
-                <div className="prov-line-text">
-                  <div className="prov-line-title">
-                    {presetActive ? "Active" : "Endpoint"}
-                  </div>
-                  <div className="prov-line-desc" title={`${meta.presetBaseUrl}. Shared Custom endpoint connection; one preset at a time.`}>
-                    {meta.presetBaseUrl}
-                  </div>
+          {offerVeniceKey && (
+            <div className="prov-line prov-key-offer">
+              <div className="prov-line-text">
+                <div className="prov-line-title">Key from the Custom endpoint</div>
+                <div className="prov-line-desc"
+                  title="The Custom endpoint points to Venice with a saved key. Using it here copies it to Venice AI. The Custom endpoint keeps its key.">
+                  The Custom endpoint uses Venice with a saved key.
                 </div>
-                {!presetActive && (
-                  <button
-                    className="btn-primary"
-                    disabled={savingUrl}
-                    onClick={() => void saveServer(meta.presetBaseUrl ?? "")}
-                  >
-                    {savingUrl ? "Saving…" : "Use this endpoint"}
-                  </button>
-                )}
               </div>
-              <div className="prov-line prov-key-line">
-                <div className="prov-line-text">
-                  <div className="prov-line-title" title="OPENAI_COMPATIBLE_API_KEY">API key</div>
-                  {api.storedKeys.includes("OPENAI_COMPATIBLE_API_KEY") &&
-                    <div className="prov-line-desc" title="Stored encrypted in the app">Saved</div>}
-                </div>
-                {api.storedKeys.includes("OPENAI_COMPATIBLE_API_KEY") && (
-                  <button
-                    className="prov-remove-key"
-                    title="Forget this key"
-                    disabled={removingKey}
-                    onClick={() => void removeKey("OPENAI_COMPATIBLE_API_KEY")}
-                  >
-                    Remove
-                  </button>
-                )}
-                <button
-                  className="btn-secondary"
-                  disabled={removingKey}
-                  onClick={() =>
-                    api.onSetKey("openai-compatible", "OPENAI_COMPATIBLE_API_KEY")
-                  }
-                >
-                  {api.storedKeys.includes("OPENAI_COMPATIBLE_API_KEY")
-                    ? "Update key"
-                    : "Add key"}
-                </button>
-              </div>
-            </>
+              <button
+                className="btn-secondary"
+                disabled={connectionBusy}
+                onClick={() => void adoptVeniceKey()}
+              >
+                {adoptingKey ? "Copying…" : "Use that key"}
+              </button>
+            </div>
           )}
           {shownMethod === "api-key" &&
-            api.withheldKeys?.filter(entry => entry.providers.includes(isPreset ? "openai-compatible" : meta.id))
+            api.withheldKeys?.filter(entry => entry.providers.includes(meta.id))
               .map(entry => <ProviderKeyNotice key={`${entry.key}:${entry.reason}`} entry={entry} />)}
           {shownMethod === "api-key" && envVar !== undefined && api.lockedKeys?.names.includes(envVar) &&
             <LockedKeyNotice name={envVar} locked={api.lockedKeys} onOpened={async () => await api.onKeysOpened?.() ?? []} />}
@@ -712,9 +710,9 @@ function ProviderRow({
           {serverError !== null && <div className="prov-line prov-error" role="alert" title={serverError}>{serverError}</div>}
 
           {/* API usage stays separate from the model picker. */}
-          {shownMethod === "api-key" && (isPreset ? presetActive : envVar !== undefined) && (
+          {shownMethod === "api-key" && envVar !== undefined && (
             <ProviderSpendPanel providerId={spendProvider}
-              credentialRevision={`${credentialRevision}:${meta.kind === "preset" ? api.compatBaseUrl : ""}`}
+              credentialRevision={credentialRevision}
               {...(api.spendWarnings?.[spendProvider] !== undefined ? { warningUsd: api.spendWarnings[spendProvider] } : {})}
               onWarningChange={amount => api.onSpendWarningChange?.(spendProvider, amount)} />
           )}
@@ -855,9 +853,7 @@ function ProviderRow({
                       ),
                   }
                 : {})}
-          onPick={(model) =>
-            api.onUseProvider(isPreset ? "openai-compatible" : meta.id, model)
-          }
+          onPick={(model) => api.onUseProvider(meta.id, model)}
           onClose={() => setPickerOpen(false)}
         />
       )}
@@ -936,7 +932,7 @@ function ProviderGroup({
           >
             <ProviderRow
               meta={meta}
-              entry={byId.get(meta.kind === "preset" ? "openai-compatible" : meta.id)}
+              entry={byId.get(meta.id)}
               api={api}
             />
           </div>
@@ -1002,24 +998,24 @@ export function ProvidersPane({ api }: { readonly api: ProvidersPaneApi }): Reac
     meta.blurb.toLowerCase().includes(needle) ||
     meta.id.includes(needle);
   // Connected first, then the featured rows, then the rest — the list
-  // leads with what the person can already use.
+  // leads with what the person can already use. One press away counts too:
+  // the card that offers the old Venice preset's key. So does a key saved a
+  // moment ago: its card stays in place until Core says it can be used.
   const rank = (meta: ProviderMeta): number => {
-    const entry = byId.get(meta.kind === "preset" ? "openai-compatible" : meta.id);
+    const entry = byId.get(meta.id);
     const connected =
       meta.id === "grok"
         ? api.grokAccount !== null || entry?.usable === true
-        : entry?.usable === true && meta.kind !== "preset";
-    if (connected) return 0;
+        : entry?.usable === true;
+    const keySaved = entry?.keyEnvVar != null && api.storedKeys.includes(entry.keyEnvVar);
+    if (connected || keySaved || offersVeniceKey(api, meta.id, entry)) return 0;
     if (meta.featured === true) return 1;
     return 2;
   };
   const ordered = (list: readonly ProviderMeta[]): readonly ProviderMeta[] =>
     [...list].filter(matches).sort((a, b) => rank(a) - rank(b));
   const cloud = ordered([
-    ...PROVIDER_CATALOG.filter(
-      // Compatibility is a connection detail, not a separate category of cloud.
-      (meta) => meta.kind === "cloud" || meta.kind === "preset",
-    ),
+    ...PROVIDER_CATALOG.filter((meta) => meta.kind === "cloud"),
     ...extras,
   ]);
   const local = ordered(PROVIDER_CATALOG.filter((meta) => meta.kind === "local"));

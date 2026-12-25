@@ -10,7 +10,8 @@
 import { lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, closeSync, fstatSync, constants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { CODEX_PLAN_PAID_JOBS, CODEX_PLAN_UNAVAILABLE, isRoomLoginLine, paidJobsOff, roomLoginWords, type PaidRoomAgent } from "../../shared/paidAgent.js";
+import { repositoryUnread } from "./jobRoom/repository.js";
+import { CHOOSE_MODEL_AGAIN, CODEX_PLAN_PAID_JOBS, CODEX_PLAN_UNAVAILABLE, isRoomLoginLine, paidJobsOff, roomLoginWords, type PaidRoomAgent } from "../../shared/paidAgent.js";
 
 /** Beside the agent's room: `<market-jobs>/<agent>` + this. */
 export const JOB_FAILURE_SUFFIX = ".last-failure";
@@ -49,10 +50,21 @@ export function modelRequestFailure(why: string | null): string {
   return NO_DELIVERY.length + said.length <= NO_DELIVERY_LINE_CHARS ? said : MODEL_REQUEST_FAILED;
 }
 
+/** The job program's reason for a room whose connection to it ended on an error of its own (connected/channel.ts), before why. */
+export const ROOM_CHANNEL_ENDED = "The job room lost its connection to AgenC.";
+
+/** That reason with why (`channelProblem`) as a sentence of its own. */
+export function roomChannelFailure(why: string): string {
+  return `${ROOM_CHANNEL_ENDED} ${why[0]!.toUpperCase()}${why.slice(1)}.`;
+}
+
+/** The job program's reason for a job whose text the Claude Code room here cannot carry (connected/run.ts). Market says it as it is. */
+export const ROOM_TOO_SMALL = "This job is too long for the Claude Code room on this computer. Download the new room in Settings > Market.";
+
 const MAX_FILE_BYTES = 16 * 1024;
 
-/** The job program's reason for a ChatGPT plan job whose claim's check kept no model for its login (jobRoom/main.ts). */
-export const NO_CHECKED_PLAN_MODEL = "the room's check chose no ChatGPT plan model for this login";
+/** The job program's reason for a job whose claim's check kept no model for its login (jobRoom/main.ts). */
+export const NO_CHECKED_MODEL = "the room's check kept no model for this login";
 
 /** The words the wallet uses when it knows no more; Market replaces them with a reason. */
 export const GENERIC_JOB_FAILURE = "the program that does the work kept failing";
@@ -62,6 +74,8 @@ export const GENERIC_JOB_FAILURE = "the program that does the work kept failing"
  * key or login, no credits left, no model it may use), tried once and not again. Market replaces them too.
  */
 export const SELLER_SETUP_JOB_FAILURE = "the AI model for paid jobs could not run it";
+/** The wallet's words for a job whose program could not get what the order names (it exited 66). Market replaces them too. */
+export const ORDER_INPUT_JOB_FAILURE = "something that the order names could not be read";
 
 /**
  * The wallet's log line for a job its agent stopped on after its tries, by agent and task: given up, or a chosen
@@ -276,7 +290,8 @@ const previousSignInAgents = new Map<string, PaidRoomAgent>([
 
 /** The reason a job could not run, in one plain sentence, from its program's last lines. */
 export function plainJobFailure(lines: readonly string[], name: (provider: string) => string = (provider) => provider): string {
-  const text = lines.join("\n");
+  // Without the line that names the repository of a job that went on (jobRoom/main.ts): its name is the buyer's to choose.
+  const text = lines.filter((line) => !line.startsWith("job-room: fetched ")).join("\n");
   const has = (pattern: RegExp) => pattern.test(text);
   // The job program's own last line for a key whose account cannot pay (job.ts `noCreditsReason`), matched
   // whole: a job's other lines can carry a stranger's words, so only a provider's id is taken from this one.
@@ -287,6 +302,13 @@ export function plainJobFailure(lines: readonly string[], name: (provider: strin
   // The job program's own line for a ChatGPT plan job in a version where the plan takes no paid jobs, matched whole:
   // said as it is only while this version keeps the plan off too.
   if (lines.includes(`job-room: no delivery: ${CODEX_PLAN_UNAVAILABLE}`)) return paidJobsOff("codex-plan") ? CODEX_PLAN_UNAVAILABLE : CODEX_PLAN_WAS_OFF;
+  if (lines.includes(NO_DELIVERY + ROOM_TOO_SMALL)) return ROOM_TOO_SMALL;
+  if (lines.includes(NO_DELIVERY + CHOOSE_MODEL_AGAIN)) return CHOOSE_MODEL_AGAIN;
+  // The code that the buyer's order names could not be had (jobRoom/repository.ts). With a long name the line has the first sentence alone.
+  for (const line of lines) {
+    const [, owner, name] = /^job-room: no delivery: The repository ([A-Za-z0-9-]{1,39})\/([\w.-]{1,100}) could not be read\./.exec(line) ?? [];
+    if (owner && name) return repositoryUnread({ owner, name });
+  }
   // Desktop's own words for why the job got no login (`ROOM_LOGIN_WORDS`), as its program said them, matched whole.
   for (const line of lines) {
     const login = /^job-room: no delivery: (.{1,300})$/.exec(line)?.[1];
@@ -301,9 +323,15 @@ export function plainJobFailure(lines: readonly string[], name: (provider: strin
     const request = /^job-room: no delivery: The job room could not complete a model request within its limits\. ([A-Za-z0-9 '(),:._[\]/-]{1,200})\.$/.exec(line);
     if (request !== null) return `The job's model request could not be completed: ${request[1]}.`;
   }
-  // The job program's own line for a ChatGPT plan job with no model chosen by the check before its claim, matched whole.
-  if (lines.includes(`job-room: no delivery: ${NO_CHECKED_PLAN_MODEL}`)) {
-    return "No ChatGPT plan model was checked for this job, so it was given back. The next check before a claim chooses one.";
+  // A room that lost its connection to the job program, with why in that program's own words (`channelProblem`), matched
+  // whole. A full disk is said below, with what to do.
+  for (const line of lines) {
+    const ended = /^job-room: no delivery: (The job room lost its connection to AgenC\. [A-Za-z0-9 '()]{1,150}\.)$/.exec(line)?.[1];
+    if (ended !== undefined && !/\((?:ENOSPC|EDQUOT)\)/.test(ended)) return ended;
+  }
+  // The job program's own line for a job with no model kept by the check before its claim, matched whole.
+  if (lines.includes(`job-room: no delivery: ${NO_CHECKED_MODEL}`)) {
+    return "No model was checked for this job, so it was given back. The next check before a claim checks the one chosen in Settings > Market.";
   }
   if (has(/key door did not answer/i) && has(/no provider|api key|not signed in|no credentials|unauthorized|401/i)) {
     return "The job had no AI provider key. Add a provider key in Settings > Providers.";
@@ -342,7 +370,7 @@ export function withFailureReasons(result: unknown, reasons: ReadonlyMap<string,
     if (reason === undefined) return job;
     const swap = (text: unknown) => {
       if (typeof text !== "string") return text;
-      const said = [GENERIC_JOB_FAILURE, SELLER_SETUP_JOB_FAILURE].find((words) => text.includes(words));
+      const said = [GENERIC_JOB_FAILURE, SELLER_SETUP_JOB_FAILURE, ORDER_INPUT_JOB_FAILURE].find((words) => text.includes(words));
       return said === undefined ? text : text.replace(`: ${said}.`, `. ${reason}`).replace(said, reason.replace(/\.$/, ""));
     };
     const out: Record<string, unknown> = { ...(view as Record<string, unknown>) };

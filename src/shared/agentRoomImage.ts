@@ -35,6 +35,8 @@ export interface AgentImageView {
   group: ImageGroup;
   name: string;
   installed: boolean;
+  /** The one installed works, and there is a newer one to download. */
+  newer?: true;
   hasFiles?: boolean;
   partialBase?: boolean;
   bytes: number;

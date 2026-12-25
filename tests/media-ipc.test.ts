@@ -1,5 +1,5 @@
 /** What the main process learns about a chat's files on the way to the window, and what the window may save from it. */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,11 +12,12 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>(),
   api: null as unknown,
   save: vi.fn(),
+  open: vi.fn(),
 }));
 vi.mock("electron", () => ({
   app: { getPath: () => tmpdir(), getVersion: () => "test", isPackaged: false },
   BrowserWindow: { getAllWindows: () => [] },
-  Menu: {}, clipboard: {}, dialog: { showSaveDialog: mocks.save }, nativeTheme: {}, shell: {}, net: {},
+  Menu: {}, clipboard: {}, dialog: { showSaveDialog: mocks.save, showOpenDialog: mocks.open }, nativeTheme: {}, shell: {}, net: {},
   ipcMain: { handle: (name: string, handler: (event: unknown, ...args: unknown[]) => unknown) => mocks.handlers.set(name, handler) },
   ipcRenderer: { on: vi.fn(), invoke: async (name: string, ...args: unknown[]) => {
     const frame = {};
@@ -90,5 +91,36 @@ describe("a chat's files on their way to the window", () => {
     }
     expect(mocks.save).not.toHaveBeenCalled();
     expect(existsSync(join(root, "saved"))).toBe(false);
+  });
+});
+
+describe("what a person attaches", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  afterEach(() => { Object.defineProperty(process, "platform", platform); });
+  const asked = async (on: NodeJS.Platform, kind: "any" | "image" | "folder", filePaths: readonly string[] = []) => {
+    Object.defineProperty(process, "platform", { ...platform, value: on });
+    mocks.open.mockReset().mockResolvedValue({ canceled: filePaths.length === 0, filePaths });
+    return { picked: await api().pickFile(kind), window: mocks.open.mock.lastCall![0] as { properties: string[]; title: string } };
+  };
+
+  it("is picked in one window for files and folders on the Mac, and in one for each elsewhere, several at once", async () => {
+    const mac = await asked("darwin", "any", ["/a/notes.md", "/a/src"]);
+    expect(mac.window).toMatchObject({ properties: ["openFile", "openDirectory", "multiSelections"], title: "Attach files and folders" });
+    expect(mac.picked).toEqual(["/a/notes.md", "/a/src"]);
+    // Linux and Windows show folders alone when a window is asked for both.
+    expect((await asked("linux", "any")).window).toMatchObject({ properties: ["openFile", "multiSelections"], title: "Attach files" });
+    expect((await asked("linux", "folder", ["/a/src"])).window).toMatchObject({ properties: ["openDirectory", "multiSelections"], title: "Attach folders" });
+    for (const on of ["darwin", "linux"] as const) expect((await asked(on, "image")).window.properties).toEqual(["openFile", "multiSelections"]);
+    expect((await asked("darwin", "any")).picked).toEqual([]);
+  });
+
+  it("may be a folder: it is known by its path with a slash, also through a link, and nothing in it may be read as a picture", async () => {
+    const inside = file("project", "src.png", "made.png");
+    const folder = join(root, "project", "src.png");
+    symlinkSync(folder, join(root, "link"));
+    for (const path of [folder, `${folder}/`, join(root, "link")]) expect(await api().fileInfo(path), path).toEqual({ exists: true, size: 0, approvedPath: `${folder}/` });
+    expect(await mediaFiles.find(folder, 0)).toBeNull();
+    expect(await mediaFiles.find(inside, 0)).toBeNull();
+    expect(await api().fileInfo(join(root, "gone"))).toEqual({ exists: false, size: 0 });
   });
 });

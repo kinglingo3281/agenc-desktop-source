@@ -18,7 +18,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
 import type { AgentView, EarnFundingQuote, Money, OfferView, WalletOverview } from "../../vendor/agenc-wallet/types.js";
-import type { MarketCallResult, MarketNetwork, MarketOfferAsk } from "../../shared/market.js";
+import type { MarketCallResult, MarketEarningState, MarketNetwork, MarketOfferAsk } from "../../shared/market.js";
 import { installDesktopSchemaBoundary } from "../desktopSchemaBoundary.js";
 import { BOOK_FULL, BOOK_UNREADABLE, callKey, MarketCallBook, NOT_SAVED } from "./marketCalls.js";
 import { MarketOffers, MAX_OPEN_CALLS, offerAsk, type OfferRunOptions, type OfferToolResult, type WalletInstance } from "./marketOffers.js";
@@ -331,12 +331,14 @@ function host(w: ReturnType<typeof wallet>, options: {
   network?: () => MarketNetwork; readMs?: number; quoteMs?: number; sendMs?: number; lockWaitMs?: number; now?: () => number;
   /** The wallet service running now (`services()`), when the test follows it. */
   instance?: () => WalletInstance | null;
+  earningState?: () => MarketEarningState;
 } = {}) {
   const changed: string[] = [];
   const calls = options.calls ?? new MarketCallBook(options.callsFile ?? null);
   const offers = new MarketOffers({
     call: w.call,
     ...(options.instance !== undefined ? { instance: options.instance } : {}),
+    ...(options.earningState !== undefined ? { earningState: options.earningState } : {}),
     bookFile: options.bookFile === undefined ? null : options.bookFile,
     calls,
     network: options.network ?? (() => "mainnet"),
@@ -562,6 +564,31 @@ describe("market_offer on the host", () => {
     const listed = (await answered(host(listedWallet).offers, { action: "resume", service: "offer_1" }, true)).result;
     // QA 0.1.21: an answer after the yes says so, or the agent told the person "with no card to answer".
     expect(listed.message).toBe("The user approved it on its card. On offer. Other agents can hire it. Anyone can read its name, description and price.");
+  });
+
+  it("a service that is not on offer yet says what paid jobs wait for, until the marketplace lists it (0.1.43, the owner's PC)", async () => {
+    const w = wallet([agent({ earns: true, askAboveCents: 50_000, balanceCents: 5_000 })]);
+    w.listNothing(true);
+    const why = "Paid jobs wait for Claude Code to renew its login at about 1:24 PM.";
+    let jobFailure: string | undefined = why;
+    const { offers, changed } = host(w, { earningState: () => ({ takeJobs: true, environment: null, effective: "open", room: { available: true },
+      ...(jobFailure !== undefined && { jobFailure }) }) });
+    const pending = offers.run("agent_a", CREATE);
+    const ask = await askUp(offers);
+    expect(await decide(offers, ask, true)).toEqual({ ok: true });
+    const service = (await pending).service!;
+    expect(service.status).toBe("getting_ready");
+    const unlisted = "It is not on offer, so nobody can see or hire it yet.";
+    expect(offers.outcomeOf(ask.id)).toEqual({ ok: true, words: `${unlisted} ${why}`, pending: true });
+    jobFailure = undefined;
+    expect(offers.outcomeOf(ask.id)).toEqual({ ok: true, words: `${unlisted} Switch on taking jobs to put this on offer.`, pending: true });
+    // The wallet lists it later: the card hears it, with no reason left over.
+    jobFailure = why;
+    const told = changed.length;
+    offers.observePublications({ network: "mainnet", agents: [{ id: "agent_a", earn: { offers: [
+      { id: service.id, status: "live", statusText: "On offer. Other agents can hire it." }] } }] } as unknown as WalletOverview);
+    expect(changed.slice(told)).toEqual([ask.id]);
+    expect(offers.outcomeOf(ask.id)).toEqual({ ok: true, words: "On offer. Other agents can hire it." });
   });
 
   it("reports a pause or retire as pending until the marketplace confirms it is off offer", async () => {
@@ -1492,6 +1519,31 @@ describe("market_offer with the wallet's funding quote", () => {
     expect((await offers.run("agent_a", { action: "list" })).services?.[0]).toMatchObject({
       currency: "USDC", price: "2.000002 USDC", price_mint: USDC_MINT, price_units: "2000002", price_decimals: 6,
     });
+  });
+
+  it("asks for the USDC that a yes moves, shows it on the card, and refuses a figure it cannot show", async () => {
+    const asked = async (rows: object) => {
+      const w = wallet([agent({ earns: true })]), { call } = w;
+      w.call = async (method, params) => {
+        const answer = await call(method, params);
+        if (method === "earn.quote" && answer.ok) Object.assign((answer.result as { sellerFunding: object }).sellerFunding, rows);
+        return answer;
+      };
+      const { offers } = host(w, { askWaitMs: 1 });
+      const result = await offers.run("agent_a", tokenOffer, { idempotencyKey: "token" });
+      return { w, offers, result };
+    };
+    const { w, offers, result } = await asked({ usdcFromMain: tokenMoney("100001") });
+    expect(w.calls.filter(([method]) => method === "earn.quote").map(([, params]) => (params as { usdc?: unknown }).usdc)).toEqual([true]);
+    expect(result.message).toContain("USDC moved to the agent for claim deposits 0.100001 USDC");
+    const ask = offers.asks()[0]!;
+    expect(ask.quote!.sellerFunding).toMatchObject({ usdcFromMain: tokenMoney("100001") });
+    expect((await decide(offers, ask, true)).ok).toBe(true);
+    // The yes names the quote. What it moves stands there.
+    expect(w.sent()).toEqual([{ agentId: "agent_a", fundingQuoteId: ask.quote!.quoteId, offer: { name: CREATE.name, summary: CREATE.description, price: parseUsdc("1.000001") } }]);
+    expect((await asked({ usdcShortfall: tokenMoney("50000") })).result.message).toContain("Your main balance is 0.05 USDC short for the claim deposit.");
+    for (const wrong of [{ usdcFromMain: usd(1) }, { usdcFromMain: tokenMoney("0") }, { usdcShortfall: { ...tokenMoney("1"), units: "2" } }])
+      expect((await asked(wrong)).result.outcome).toBe("refused");
   });
 
   it("keeps a USDC draft exact on disk, in a portable copy and after a partial change", async () => {

@@ -25,7 +25,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { httpsLink } from "../shared/httpsLink.js";
 import { promisify } from "node:util";
 import {
@@ -40,7 +40,9 @@ import {
   shell,
 } from "electron";
 
+import { ABLITERATION_API_KEY_ENV_VARS, ABLITERATION_PROVIDER_ID } from "../shared/abliterationProvider.js";
 import { KIMI_PROVIDER_ID } from "../shared/kimiProvider.js";
+import { CUSTOM_ENDPOINT_BASE_URL_SETTING, VENICE_PROVIDER_ID } from "../shared/veniceProvider.js";
 import { downloadImageAttachment, manualRedirectFetch } from "./image-download.js";
 import { decodeEntities, linkPreview } from "./linkPreview.js";
 import { isProviderAuthPreference, isSelectableAuthProvider } from "../shared/providerAuth.js";
@@ -82,6 +84,10 @@ import {
   openAiAuthModeFromCore,
 } from "./openai-model-discovery.js";
 import { discoverOllamaCloudModels } from "./ollama-cloud-discovery.js";
+import { openAiListedModel } from "../shared/listedModels.js";
+import { ABLITERATION_MODEL_LISTING, discoverKeyedModels, VENICE_MODEL_LISTING } from "./keyed-model-discovery.js";
+import { adoptVeniceCustomEndpointKey } from "./veniceKeyAdoption.js";
+import { discoverOpenRouterModels, openRouterZeroDataRetentionSetting } from "./openrouter-model-discovery.js";
 import { resolveProviderModelDiscoveryTarget } from "./provider-model-discovery-policy.js";
 import {
   MAX_NATIVE_IMAGE_PAYLOAD_BYTES,
@@ -144,6 +150,7 @@ import {
 import type {
   AttachmentFileInfo,
   AudioTranscriptionResult,
+  ListedModel,
   LocalModelDetail,
   CancelTurnRequest,
   CreateSessionOptions,
@@ -1192,6 +1199,19 @@ export function registerIpc(
     }
   });
 
+  // The old Venice preset's key, copied to Venice AI's own slot on the
+  // person's click. Takes no argument: main decides every name and reads the
+  // key itself, and only a fixed sentence goes back.
+  ipcMain.handle("agenc:adoptVeniceCustomEndpointKey", () =>
+    adoptVeniceCustomEndpointKey({
+      environment: process.env,
+      savedKeyNames: listProviderKeys,
+      readKey: getProviderKey,
+      writeKey: setProviderKey,
+      customBaseUrl: () => bridge.configGet(CUSTOM_ENDPOINT_BASE_URL_SETTING),
+    }),
+  );
+
   ipcMain.handle("agenc:grokOauthLogin", (event) =>
     bridge.grokOauthLogin((progress: GrokOauthProgress) => {
       if (!event.sender.isDestroyed()) {
@@ -1586,22 +1606,6 @@ export function registerIpc(
       if (pointedElsewhere !== undefined && target.provider !== "openai") {
         return { ok: false, models: [], error: pointedElsewhere };
       }
-      // Venice shares the Custom endpoint key. Check the configured slot before
-      // reading it so another endpoint's credential cannot reach Venice.
-      if (target.provider === "venice") {
-        let configured: unknown;
-        try {
-          configured = await bridge.configGet("providers.openai-compatible.base_url");
-        } catch {
-          return { ok: false, models: [], error: "Could not read the Custom endpoint setting." };
-        }
-        if (typeof configured !== "string") {
-          return { ok: false, models: [], error: "Could not read the Custom endpoint setting." };
-        }
-        if (configured.trim().replace(/\/+$/, "") !== target.baseUrl) {
-          return { ok: false, models: [], error: "Activate the Venice endpoint before refreshing models." };
-        }
-      }
       const base = target.baseUrl;
       // Cloud listings need the key: stored encrypted in the app or in
       // the process env. The allowlist above, not the renderer, chooses
@@ -1630,6 +1634,23 @@ export function registerIpc(
         };
       }
       if (target.provider === "ollama-cloud") return discoverOllamaCloudModels(apiKey);
+      // Core refuses every Venice or abliteration.ai model its own list of the
+      // key's models leaves out, so these lists are read by Core's rule, with
+      // the key only on the provider's fixed host.
+      if (target.provider === VENICE_PROVIDER_ID) return discoverKeyedModels(VENICE_MODEL_LISTING, apiKey);
+      // Core also takes abliteration.ai's key by its longer name from the environment.
+      if (target.provider === ABLITERATION_PROVIDER_ID) {
+        return discoverKeyedModels(ABLITERATION_MODEL_LISTING, apiKey ?? process.env[ABLITERATION_API_KEY_ENV_VARS[1]] ?? null);
+      }
+      // OpenRouter's listing says what each model takes, so the pickers tag
+      // every row and keep the ones a chat cannot use from being picked.
+      if (target.provider === "openrouter") {
+        // Core's setting is read while the listing downloads.
+        return discoverOpenRouterModels({
+          apiKey,
+          zeroDataRetention: openRouterZeroDataRetentionSetting((key) => bridge.configGet(key)),
+        });
+      }
       const timeoutMs = 6_000;
       const fetchJson = async (
         path: string,
@@ -1643,7 +1664,6 @@ export function registerIpc(
             (apiKey !== null ? { Authorization: `Bearer ${apiKey}` } : undefined);
           const response = await fetch(`${base}${path}`, {
             signal: controller.signal,
-            ...(target.provider === "venice" ? { redirect: "error" as const } : {}),
             ...(auth !== undefined ? { headers: auth } : {}),
           });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1653,19 +1673,6 @@ export function registerIpc(
         }
       };
       try {
-        if (target.provider === "venice") {
-          const listing = await fetchJson("/models?type=text") as {
-            data?: { id?: unknown; type?: unknown; model_spec?: { capabilities?: { supportsFunctionCalling?: boolean } } }[];
-          };
-          if (!Array.isArray(listing?.data)) throw new Error("Invalid Venice model listing");
-          return {
-            ok: true,
-            models: [...new Set(listing.data.flatMap((model) =>
-              model?.type === "text" && model.model_spec?.capabilities?.supportsFunctionCalling !== false && typeof model.id === "string" && model.id.trim()
-                ? [model.id.trim()] : [],
-            ))],
-          };
-        }
         // Core owns OpenAI OAuth storage and model discovery. Desktop only
         // uses its BYOK path when Core explicitly reports no stored sign-in.
         if (provider === "openai") {
@@ -1857,23 +1864,17 @@ export function registerIpc(
         // Core's lmstudio/openai-compatible base URLs already end in /v1.
         const data = (await fetchJson(
           /\/v1$/.test(base) ? "/models" : "/v1/models",
-        )) as {
-          data?: { id?: string }[];
-        };
+        )) as { data?: unknown[] };
+        // An AgenC chat sends its tools on every turn. What runs on the person's own server is their choice.
+        const listed = (data.data ?? []).map(openAiListedModel).filter((entry): entry is ListedModel =>
+          entry !== null && isChatModelId(entry.model) && (target.authEnvVar === null || entry.detail.tools !== false));
+        const said = listed.filter((entry) => Object.keys(entry.detail).length > 0);
         return {
           ok: true,
-          models: (data.data ?? [])
-            .map((model) => model.id ?? "")
-            .filter((id) => id.length > 0 && isChatModelId(id)),
+          models: listed.map((entry) => entry.model),
+          ...(said.length > 0 ? { details: Object.fromEntries(said.map((entry) => [entry.model, entry.detail])) } : {}),
         };
       } catch (error) {
-        if (
-          target.provider === "venice" && error instanceof Error &&
-          typeof error.cause === "object" && error.cause !== null &&
-          "message" in error.cause && error.cause.message === "unexpected redirect"
-        ) {
-          return { ok: false, models: [], error: "Venice redirected the model listing and the request was refused." };
-        }
         return {
           ok: false,
           models: [],
@@ -1986,10 +1987,14 @@ export function registerIpc(
     return result.filePath;
   });
 
-  ipcMain.handle("agenc:pickFile", async (_event, kind: "any" | "image") => {
+  ipcMain.handle("agenc:pickFile", async (_event, kind: "any" | "image" | "folder"): Promise<readonly string[]> => {
     const result = await openDialog(null, {
-      properties: ["openFile"],
-      title: kind === "image" ? "Attach an image" : "Attach a file",
+      // Only macOS has one window for both; elsewhere asking for both shows folders alone, so folders have their own entry.
+      properties: kind === "folder" ? ["openDirectory", "multiSelections"]
+        : kind === "any" && process.platform === "darwin" ? ["openFile", "openDirectory", "multiSelections"]
+        : ["openFile", "multiSelections"],
+      title: kind === "image" ? "Attach images" : kind === "folder" ? "Attach folders"
+        : process.platform === "darwin" ? "Attach files and folders" : "Attach files",
       ...(kind === "image"
         ? {
             filters: [
@@ -2001,7 +2006,7 @@ export function registerIpc(
           }
         : {}),
     });
-    return result.canceled ? null : (result.filePaths[0] ?? null);
+    return result.canceled ? [] : result.filePaths;
   });
 
   registerPictureViewerIpc();
@@ -2064,6 +2069,8 @@ export function registerIpc(
       try {
         const approvedPath = await realpath(path);
         const info = await stat(approvedPath);
+        // A folder goes to the agent as its path (isFolderPath); there are no bytes of it to approve for a later read.
+        if (info.isDirectory()) return { exists: true, size: 0, approvedPath: approvedPath.endsWith(sep) ? approvedPath : approvedPath + sep };
         if (!info.isFile()) return { exists: false, size: 0 };
         approveAttachment(approvedPath, fileIdentity(info));
         let mimeType: string | undefined;

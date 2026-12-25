@@ -254,24 +254,28 @@ describe("public mainnet task discovery", () => {
     expect(await listOpenTasks("mainnet", null, {}, { fetch: read })).toMatchObject({
       ok: false, unreadable: true, message: expect.stringContaining("too long"),
     });
-    expect(read).toHaveBeenCalledTimes(3);
+    // The fourth call asks the other list, once.
+    expect(read.mock.calls.map(([url]) => new URL(String(url)).host)).toEqual(["agenc.ag", "agenc.ag", "agenc.ag", "marketplace.agenc.tech"]);
     expect(String(read.mock.calls[2][0])).toContain("page=2");
   });
 
   it("does not retry after cancellation, an HTTP rate limit or another fetch error", async () => {
     const cancel = new AbortController();
-    const read = vi.fn<typeof fetch>()
+    const site = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 429 }))
       .mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } }))
       .mockImplementationOnce(async () => {
         cancel.abort();
         throw new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
       });
+    const server = vi.fn<typeof fetch>(async () => new Response(null, { status: 502 }));
+    const read: typeof fetch = (input, init) => (new URL(String(input)).host === "agenc.ag" ? site : server)(input, init);
     const options = { fetch: read, signal: cancel.signal };
     expect(await listOpenTasks("mainnet", null, {}, options)).toMatchObject({ ok: false, message: expect.stringContaining("429") });
     expect(await listOpenTasks("mainnet", null, {}, options)).toMatchObject({ ok: false, unreadable: true });
     expect(await listOpenTasks("mainnet", null, {}, options)).toMatchObject({ ok: false, message: expect.stringContaining("cancelled") });
-    expect(read).toHaveBeenCalledTimes(3);
+    expect(site).toHaveBeenCalledTimes(3);
+    expect(server).toHaveBeenCalledTimes(2);
   });
 
   it("refuses a redirect without contacting its target", async () => {
@@ -315,4 +319,86 @@ it("reports USDC exactly without requesting a SOL price or mixing the SOL floor"
   ] });
   expect(await listOpenTasks("mainnet", price, { min_reward_sol: 0.1 }, options)).toMatchObject({ ok: true, tasks: [] });
   expect(price).not.toHaveBeenCalled();
+});
+
+describe("agenc.ag is away", () => {
+  // A row as the marketplace's own server sends it, with fields that nobody reads here.
+  const serverRow = (letter: string, more: object = {}) => ({
+    publicKey: letter.repeat(32), taskPda: letter.repeat(32), status: { ordinal: 0, name: "open" }, title: "Translate a poem", claimable: true,
+    rewardAmount: "2000000", rewardMint: "SOL", deadline: "2000000000", minReputation: 0, requiredCapabilities: "1", capabilityNames: ["COMPUTE"],
+    jobSpec: { present: true, uri: "https://untrusted.invalid/spec" }, submissionStatus: null, ...more,
+  });
+  const serverPage = (rows: object[], offset = 0, total = rows.length) =>
+    Response.json({ advisory: true, stale: false, healthy: true, total, limit: 100, offset, tasks: rows });
+  const guard = () => new Response("<html>Checking your browser</html>", { status: 403, headers: { "x-vercel-mitigated": "challenge" } });
+  /** Both lists. Everything that was asked, in its order. */
+  function lists(site: (url: URL, init?: RequestInit) => Response | Promise<Response>, server: (url: URL) => Response | Promise<Response>) {
+    const asked: string[] = [];
+    const read: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      asked.push(`${url.host}${url.pathname}${url.searchParams.get("page") ? ` page ${url.searchParams.get("page")}` : ""}${url.searchParams.get("offset") ? ` from ${url.searchParams.get("offset")}` : ""}`);
+      expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
+      return url.host === "agenc.ag" ? site(url, init) : server(url);
+    };
+    return { asked, read };
+  }
+
+  it.each<[string, (url: URL, init?: RequestInit) => Response | Promise<Response>]>([
+    ["is paused", () => new Response("DEPLOYMENT_PAUSED", { status: 503, headers: { "x-vercel-error": "DEPLOYMENT_PAUSED" } })],
+    ["has a guard that refuses programs", guard],
+    ["counts too many requests", () => new Response(null, { status: 429 })],
+    ["sends a page that is no list", () => new Response("<html></html>")],
+    ["cannot be reached", () => { throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }); }],
+    ["stays silent", (_url, init) => new Promise((_resolve, reject) => { init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason)); })],
+  ])("reads the jobs from the marketplace's own server when it %s", async (_, site) => {
+    const { USDC_MINT } = await import("../../vendor/agenc-wallet/format.js");
+    let from: URL | undefined;
+    const { asked, read } = lists(site, url => { from = url; return serverPage([
+      serverRow("A"), serverRow("B", { claimable: false }), serverRow("C", { rewardMint: USDC_MINT, rewardAmount: "3000000", title: null, deadline: "0" }),
+      serverRow("D", { status: { ordinal: 1, name: "inProgress" } }), serverRow("E", { status: { ordinal: 5, name: "cancelled" } }), { taskPda: "broken" },
+    ]); });
+    const result = await listOpenTasks("mainnet", 100, {}, { fetch: read, timeoutMs: 400 });
+    expect(asked).toEqual(["agenc.ag/api/tasks", "marketplace.agenc.tech/api/tasks from 0"]);
+    expect(Object.fromEntries(from!.searchParams)).toEqual({ status: "open,inProgress", closed: "false", hasJobSpec: "true", workerDiscoverable: "true", limit: "100", offset: "0" });
+    expect(result).toMatchObject({ ok: true, skipped_rows: 1, tasks: [
+      { pda: "A".repeat(32), title: "Translate a poem", reward_sol: "0.002", verified: false, known_capabilities: ["compute"], work_args: { task: "A".repeat(32) } },
+      { pda: "C".repeat(32), title: "Untitled job", reward_usdc: "3.00 USDC", reward_sol: null, deadline_utc: null },
+      { pda: "D".repeat(32) },
+    ] });
+    expect(result.tasks).toHaveLength(3);
+    expect(result.message).toContain("agenc.ag does not answer right now, so this list comes from AgenC's own server.");
+    expect(JSON.stringify(result)).not.toContain("untrusted.invalid");
+  });
+
+  it("stays on that server for the next pages of the same search", async () => {
+    const letters = [..."ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789"];
+    const rows = Array.from({ length: 130 }, (_, i) => serverRow("A", { taskPda: (letters[Math.floor(i / 58)] + letters[i % 58]).padEnd(32, "z") }));
+    const { asked, read } = lists(guard, url => { const offset = Number(url.searchParams.get("offset")); return serverPage(rows.slice(offset, offset + 100), offset, rows.length); });
+    const first = await listOpenTasks("mainnet", null, { page_size: 100 }, { fetch: read });
+    const second = await listOpenTasks("mainnet", null, { cursor: first.next_cursor! }, { fetch: read });
+    expect([...first.tasks!, ...second.tasks!].map(row => row.pda)).toEqual(rows.map(row => row.taskPda));
+    expect(second).toMatchObject({ ok: true, next_cursor: null });
+    expect(asked).toEqual(["agenc.ag/api/tasks", "marketplace.agenc.tech/api/tasks from 0", "marketplace.agenc.tech/api/tasks from 100"]);
+  });
+
+  it("gives no job twice when agenc.ag goes away between two pages", async () => {
+    const { asked, read } = lists(url => url.searchParams.get("page") ? guard() : Response.json({ page: 1, pageSize: 2, total: 4, items: [task("A"), task("B")] }),
+      () => serverPage(["B", "C", "A", "D"].map(letter => serverRow(letter))));
+    const result = await listOpenTasks("mainnet", null, {}, { fetch: read });
+    expect(result.tasks!.map(row => row.pda[0])).toEqual(["A", "B", "C", "D"]);
+    expect(asked).toEqual(["agenc.ag/api/tasks", "agenc.ag/api/tasks page 2", "marketplace.agenc.tech/api/tasks from 0"]);
+  });
+
+  it("does not ask there while agenc.ag answers, and says why agenc.ag failed when both do", async () => {
+    const well = lists(() => Response.json({ page: 1, pageSize: 100, total: 0, items: [] }), () => serverPage([serverRow("A")]));
+    expect(await listOpenTasks("mainnet", null, {}, { fetch: well.read })).toMatchObject({ ok: true, tasks: [], message: "No publicly claimable tasks match right now." });
+    expect(well.asked).toEqual(["agenc.ag/api/tasks"]);
+    for (const answer of [() => new Response(null, { status: 502 }), () => Response.json({ healthy: false, total: 0, limit: 100, offset: 0, tasks: [] })]) {
+      const both = lists(guard, answer);
+      expect(await listOpenTasks("mainnet", null, {}, { fetch: both.read })).toEqual({
+        ok: false, unreadable: true, message: "agenc.ag could not list open tasks (HTTP 403). Try again later.",
+      });
+      expect(both.asked).toHaveLength(2);
+    }
+  });
 });

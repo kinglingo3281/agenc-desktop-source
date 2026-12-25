@@ -23,7 +23,7 @@ import { connectionMark, EARN_FINISHING, UPDATE_WAITS_FOR_PAID_JOB, WALLET_UPDAT
 const node = findOnPath("node", process.env);
 /** Everything this build's wallet names: it is this build's, so the host sends it everything. */
 const CAPABILITIES = [EARN_FINISHING, "job-terms", "job-spend-quotes", "contests", "service-discovery-v1", "chosen-work",
-  "delivery-review-v4", "room-acp-admission-v2"];
+  "delivery-review-v4", "room-model-admission-v1"];
 const MAIN = "A".repeat(43);
 
 type Job = "busy" | "idle" | "unreadable" | "silent";
@@ -31,6 +31,8 @@ type Job = "busy" | "idle" | "unreadable" | "silent";
 const PIN_031 = "05084d786762f042edbafb260b2b5e546393b7d1de18a752d0e5ed0df81f8c1e";
 const PIN_025 = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8d6ad123966ffa5fcfd361";
 /** The wallet programs released since, newest first (marketHost.ts). */
+const PIN_043 = "a64b11311247ffc185d859b14c7f05f0ebe1c1427ee1b361061b4fe05af55fba";
+const PIN_042 = "6e8b867ca26de740f1b45d7e5e40574a874a995149b0eb5cef700c2d68198372";
 const PIN_041 = "22131a7397519aeaccac8521e1033e629abc0c60db27fb524213bb1d9462a679";
 const PIN_039 = "c5e158073cda32669301d03234c4dd529016a3c40df5845b1d3b700337568161";
 const PIN_038 = "96067575640ec5859473ed1d1c30364fd2221e34ee06704bb02142552511be99";
@@ -40,7 +42,7 @@ const PIN_035 = "f47af632e5d6b4e73677577e21f35ba458bcfa6c4839b84ed3e7c01d5353a7f
 const PIN_034 = "c94358e7503c9ecf1d08ed4eaf61b049495e87d74bfc11878d2d904b9029dce0";
 const PIN_033 = "b608bcd894587bc13842fcdab99595ebe755f0e27f881641f5800e0223b365fa";
 const PIN_032 = "8e6a4f0cf7f9b82059828dd37f4dcbd0ae642568e4e3161ac90983a50648cfcb";
-const RELEASED = [PIN_041, PIN_039, PIN_038, PIN_037, PIN_036, PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
+const RELEASED = [PIN_043, PIN_042, PIN_041, PIN_039, PIN_038, PIN_037, PIN_036, PIN_035, PIN_034, PIN_033, PIN_032, PIN_031];
 const ROTATED = "-12345678-1234-1234-1234-123456789abc";
 type Fault = "locked" | "bad hello" | "bad proof" | "wrong socket" | "wrong owner";
 
@@ -772,17 +774,17 @@ wallets("opening an older app over a newer wallet", () => {
 
   it("names a later release without probing its unknown socket and forgets it on process replacement", async () => {
     const test = await profile(() => "busy", { suffix: ROTATED });
-    const newer = await test.open(true, test.bundle("future"), "0.1.43");
+    const newer = await test.open(true, test.bundle("future"), "0.1.45");
     expect(newer.state.status).toBe("ready");
     await newer.stop();
     const before = [...test.builds[0]!.frames];
     const previous = test.bundle("previous");
     const state = await tryOlder(test, previous);
-    expect(state).toMatchObject({ status: "unavailable", message: "Market from AgenC 0.1.43 is running. Open AgenC 0.1.43 or newer to use it." });
+    expect(state).toMatchObject({ status: "unavailable", message: "Market from AgenC 0.1.45 is running. Open AgenC 0.1.45 or newer to use it." });
     expect(test.builds[0]!.frames).toEqual(before);
     await test.restartResident();
     const other = await tryOlder(test, previous);
-    expect(other.message).not.toContain("0.1.43");
+    expect(other.message).not.toContain("0.1.45");
     expect(test.builds[1]!.frames).toEqual([]);
   });
 });
@@ -1957,7 +1959,7 @@ wallets("showing a decision held by the previous wallet", () => {
 wallets("Market update boundaries", () => {
   it("does not bind or stop a newer wallet during installation, even if Market was never opened", async () => {
     const test = await profile(() => "idle");
-    const newer = await test.open(true, test.bundle("later"), "0.1.43");
+    const newer = await test.open(true, test.bundle("later"), "0.1.45");
     expect(newer.state.status).toBe("ready");
     await newer.stop();
     const older = await test.open("closed", test.bundle("earlier"), "0.1.38");
@@ -1965,19 +1967,19 @@ wallets("Market update boundaries", () => {
     expect(test.stops()).toBe(0);
     expect(test.steps).toEqual(["start"]);
     expect(test.claims.held()).toBe(false);
-    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("0.1.43") });
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("0.1.45") });
     await older.ensureStarted();
-    expect(older.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.43") });
+    expect(older.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.45") });
   });
 
   it("respects the newer owner's version across restarts even with an unchanged wallet program", async () => {
     const test = await profile(() => "idle");
     const entry = test.bundle("shared");
-    const later = await test.open(true, entry, "0.1.43");
+    const later = await test.open(true, entry, "0.1.45");
     await later.stop();
     const before = [...test.builds[0]!.frames];
     const earlier = await test.open(true, entry, "0.1.38");
-    expect(earlier.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.43") });
+    expect(earlier.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.45") });
     expect(test.builds[0]!.frames).toEqual(before);
     expect(test.stops()).toBe(0);
   });
@@ -1992,7 +1994,7 @@ wallets("Market update boundaries", () => {
       await until(() => opening.mock.calls.length > 1 || host.state.status === "unavailable", "probing a release");
       vi.setSystemTime(Date.now() + 31_000);
       await start;
-      expect(host.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.42") });
+      expect(host.state).toMatchObject({ status: "unavailable", message: expect.stringContaining("0.1.44") });
       expect(test.builds[0]!.calls).toEqual([]);
       expect(test.steps).toEqual([]);
     } finally { vi.useRealTimers(); opening.mockRestore(); }

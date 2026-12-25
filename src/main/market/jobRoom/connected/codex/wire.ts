@@ -2,6 +2,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Duplex } from "node:stream";
 import zlib from "node:zlib";
+import type { PaidEffort, PaidModelChoice } from "../../../../../shared/paidModels.js";
+import { SILENCE_MS } from "../eventStream.js";
 
 /**
  * The official Codex CLI pinned in the room's image (scripts/build-codex-room-image.py). The plan's route is asked
@@ -13,36 +15,42 @@ export const CODEX_ROOM_VERSION = "0.173.0";
  * the proxy takes only this name from the room and sends the job's own model upstream.
  */
 export const GUEST_MODEL = "gpt-5.4-mini";
-import { MODEL, PLAN_MODELS, type PlanModel } from "./models.js";
+import { isPlanModel, MODEL, PLAN_MODELS } from "./models.js";
 export { MODEL, PLAN_MODELS, isPlanModel, type PlanModel } from "./models.js";
 /**
- * The plan models whose route takes the Responses Lite request, as the public Codex catalog marks them
- * (`use_responses_lite`, codex-rs/models-manager/models.json in 0.173.0): the request names itself with the
- * `x-openai-internal-codex-responses-lite` header, carries its tools as an `additional_tools` input item and its
- * instructions as a developer message, and asks for reasoning over all turns. The catalog also marks them
- * `code_mode_only`, which only says how Codex offers its own tools: the room's one tool is an ordinary function in
- * the default namespace, as Codex offers the tools a code-mode model calls directly.
+ * Whether the plan's route takes the Responses Lite request for a model: for every one that a plan lists today, as its
+ * catalog marks them (`use_responses_lite`, codex-rs/models-manager/models.json in 0.173.0), but not for the API key's older
+ * snapshot. The request names itself with the `x-openai-internal-codex-responses-lite` header, carries its tools as an
+ * `additional_tools` input item and its instructions as a developer message, and asks for reasoning over all turns. The
+ * catalog also marks them `code_mode_only`, which only says how Codex offers its own tools: the room's one tool is an
+ * ordinary function in the default namespace, as Codex offers the tools a code-mode model calls directly.
  */
-const LITE_MODELS: ReadonlySet<string> = new Set<PlanModel>(["gpt-6-luna", "gpt-5.6-luna"]);
-export const liteModel = (model: string): boolean => LITE_MODELS.has(model);
+export const liteModel = (model: string): boolean => isPlanModel(model) && model !== MODEL;
 /** The header that marks a Responses Lite request, as the pinned Codex sends it. */
 export const LITE_HEADER = "x-openai-internal-codex-responses-lite";
 export const LIMIT = 512 * 1024;
 /**
- * The most of one answer's stream the host reads. Output deltas and encrypted reasoning make a stream several times
- * the answer it carries; what reaches the room is still at most LIMIT.
+ * The most of one answer's stream the host keeps: its items with their encrypted reasoning, not the pieces that only show
+ * how far it is. What reaches the room is still at most LIMIT.
  */
-export const STREAM_LIMIT = 4 * 1024 * 1024;
+export const STREAM_LIMIT = 12 * 1024 * 1024;
+/** The most the host reads of it. A piece of an answer weighs a hundred times the word it brings. */
+const READ_LIMIT = 256 * 1024 * 1024;
 export const object = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && !!v && !Array.isArray(v);
 export const natural = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
-/** The first allowed model the plan's catalog shows its user ("list"), or null when it shows none. */
-export function planModelIn(catalog: unknown): PlanModel | null {
-  if (!object(catalog) || !Array.isArray(catalog.models)) return null;
-  const listed = new Set(catalog.models.flatMap(item => object(item) && item.visibility === "list" ? [item.slug] : []));
-  return PLAN_MODELS.find(model => listed.has(model)) ?? null;
+/**
+ * What keeps the plan from running the seller's choice, by the catalog it shows its user ("list"): that it does not have the
+ * model, or not at that effort. Null when nothing does.
+ */
+export function planRefusal(catalog: unknown, { model, effort }: PaidModelChoice): "unreadable" | "model" | "effort" | null {
+  if (!object(catalog) || !Array.isArray(catalog.models)) return "unreadable";
+  const row = catalog.models.find((item) => object(item) && item.visibility === "list" && item.slug === model.id) as Record<string, unknown> | undefined;
+  if (!row) return "model";
+  const levels = row.supported_reasoning_levels;
+  return effort !== undefined && Array.isArray(levels) && !levels.some((level) => object(level) && level.effort === effort) ? "effort" : null;
 }
 
 /** True when the provider says it ran `model`, or that model's dated snapshot. Never another model. */
@@ -83,16 +91,20 @@ const toolsItem = (() => {
 export const ROOM_INSTRUCTIONS =
   "Complete the paid job in the room. Use room_shell for commands. Put delivery files in /work/outbox.";
 
-/** One model item the host keeps on a Lite job: the provider's id and namespace, and the reasoning that came before it. */
+/**
+ * One item of the model that the host keeps: as it came, its id and namespace, and the reasoning that came before it.
+ */
 export interface KeptItem {
+  raw: Record<string, unknown>;
   id?: string;
   namespace?: string;
   reasoning?: Record<string, unknown>[];
 }
 /**
- * What the host keeps of the model's own items on a Responses Lite job, by the id the room was given for each, and the
- * job's turn: so a later request names each item, and carries its reasoning, as Codex itself would. Never handed to the
- * room. One per job (`liteRecord`).
+ * What the host keeps of the model's own items, by the id the room was given for each, and the job's turn: so a later
+ * request names each item, and carries its reasoning, as Codex itself would. An answer goes back in the order it came, or
+ * the model loses what it thought (OpenAI drops reasoning whose history changed). Never handed to the room. One per job
+ * (`liteRecord`).
  */
 export interface LiteRecord {
   items: Map<string, KeptItem>;
@@ -102,8 +114,10 @@ export interface LiteRecord {
    * end of the history, where Codex has it, and the next item the model makes keeps it before itself.
    */
   pending: Record<string, unknown>[];
+  /** Words of the host's for the model, behind the output of the call with this id, in every later request too. */
+  words: Map<string, string>;
 }
-export const liteRecord = (): LiteRecord => ({ items: new Map(), turn: randomUUID(), pending: [] });
+export const liteRecord = (): LiteRecord => ({ items: new Map(), turn: randomUUID(), pending: [], words: new Map() });
 type Wire = "api" | "plan" | "lite";
 const validId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
 // The ids the pinned Codex makes for its own items: a kind and a UUID.
@@ -148,11 +162,16 @@ function liteId(raw: Record<string, unknown>, record: LiteRecord) {
   return clientId(raw.id) ? { id: raw.id } : {};
 }
 
+/** The output of a command, as text or in parts, with the host's words behind it. */
+const withWords = (output: unknown, words: string): unknown => typeof output === "string" ? output + words
+  : Array.isArray(output) ? [...output, { type: "input_text", text: words.trimStart() }] : output;
+
 function history(raw: unknown, wire: Wire, record: LiteRecord | undefined, made: number): Record<string, unknown>[] {
   if (!object(raw)) throw new Error();
   const lite = wire === "lite" && record !== undefined ? record : undefined;
-  // The reasoning the model gave before this item, which a Lite request carries back as Codex does.
-  const kept = lite && validId(raw.id) ? lite.items.get(raw.id) : undefined;
+  // The reasoning the model gave before this item goes back with it. A standard request carries both as they came.
+  const kept = record && validId(raw.id) ? record.items.get(raw.id) : undefined;
+  if (kept && !lite) return [...(kept.reasoning ?? []), kept.raw];
   const reasoning = (kept?.reasoning ?? []).map((item) => ({ ...item, ...passthrough(lite!) }));
   if (raw.type === "function_call" && raw.name === "room_shell" && validId(raw.call_id)) {
     // Only the model makes a call: on a Lite job it keeps the provider's id and namespace, when the host has them.
@@ -169,7 +188,7 @@ function history(raw: unknown, wire: Wire, record: LiteRecord | undefined, made:
     }];
   }
   if (raw.type === "function_call_output" && validId(raw.call_id)) {
-    const output = raw.output;
+    const words = record?.words.get(raw.call_id), output = words === undefined ? raw.output : withWords(raw.output, words);
     const id = lite ? liteId(raw, lite) : {};
     const meta = lite ? passthrough(lite, made) : {};
     if (typeof output === "string") return [{ type: raw.type, ...id, call_id: raw.call_id, output, ...meta }];
@@ -230,7 +249,7 @@ export interface ProviderRequest {
  * the host's own tool. An API key's job and a plan's older snapshot get the standard Responses request; a plan's Lite
  * model gets the Responses Lite request the pinned Codex sends for it (`liteModel`), named by the job's `record`.
  */
-export function inference(body: unknown, plan: boolean, model: string, record?: LiteRecord): ProviderRequest {
+export function inference(body: unknown, plan: boolean, model: string, record: LiteRecord, effort: PaidEffort | undefined): ProviderRequest {
   if (
     !object(body) ||
     body.model !== GUEST_MODEL ||
@@ -244,7 +263,6 @@ export function inference(body: unknown, plan: boolean, model: string, record?: 
   )
     throw new Error();
   const wire: Wire = !plan ? "api" : liteModel(model) ? "lite" : "plan";
-  if (wire === "lite" && !record) throw new Error();
   const made = Date.now() / 1000;
   // Discard the client's tool catalog and any routing, storage, pricing or tracing fields.
   const input = body.input
@@ -258,13 +276,13 @@ export function inference(body: unknown, plan: boolean, model: string, record?: 
       history({ type: "message", id: "msg_" + uuid5(instructions), role: "developer",
         content: [{ type: "input_text", text: instructions }] }, wire, record, made);
     // What the model reasoned in an answer that held no item comes last, as it does in Codex's history.
-    const pending = record!.pending.map((item) => ({ ...item, ...passthrough(record!) }));
+    const pending = record.pending.map((item) => ({ ...item, ...passthrough(record) }));
     return {
       model,
       input: [toolsItem, ...developer, ...input, ...pending],
       tool_choice: "auto",
       parallel_tool_calls: false,
-      reasoning: { effort: "low", context: "all_turns" },
+      reasoning: { effort, context: "all_turns" },
       include: ["reasoning.encrypted_content"],
       text: { verbosity: "low" },
     };
@@ -276,11 +294,14 @@ export function inference(body: unknown, plan: boolean, model: string, record?: 
     tools: plan
       ? [{ type: "namespace", name: "room", description: "Tools in the job room.", tools: [tool] }]
       : [tool],
+    ...(effort !== undefined && { reasoning: { effort } }),
   };
 }
 
 /** Why a provider's answer could not be used, in this file's own words and labels only (see below). */
 export class AnswerProblem extends Error {}
+/** The connection was lost with the request under way, or in the middle of the answer. */
+export class LostAnswer extends AnswerProblem {}
 
 // What a failure line may say of a provider's answer. It reaches a log line and Settings, so it holds this file's own
 // words only: a known name is said as the fixed label kept here for it, and an unknown one only by its class, never as
@@ -371,7 +392,7 @@ export function fieldPath(v: unknown): string | null {
  * 2026-12-02), and their dated snapshots. Any other model is not named.
  */
 const MODEL_NAMES: ReadonlySet<string> = new Set([...PLAN_MODELS, GUEST_MODEL, "gpt-6.2-sol", "gpt-6.2-astra",
-  "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-reserve", "gpt-5.6-sol", "gpt-5.6-terra",
+  "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-reserve", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
   "codex-auto-review"]);
 /**
  * A model's label: its name when it is one of `MODEL_NAMES` (in any case), the model's own name for a dated snapshot of
@@ -438,10 +459,11 @@ export const codeWord = (v: unknown): string | null => typeof v === "string" && 
  */
 export const REASON_CHARS = 109;
 
-/** One event of a stream: its `event:` name, its `data:` lines joined (null for none), and where it ends in the text. */
+/** One event of a stream: its `event:` name, its `data:` lines joined (null for none), and where it stands in the text. */
 interface StreamEvent {
   name: string;
   data: string | null;
+  start: number;
   end: number;
 }
 
@@ -450,13 +472,16 @@ interface StreamEvent {
  * ends an event, `data:` lines are joined with a newline (one space after the colon dropped), `event:` names the
  * event, a line that starts with a colon is a comment, and any other field is left out. It is given the whole text read
  * so far each time and hands each event on once, only after its blank line: an event the stream ended inside is
- * never handed on (`unfinished` says there was one), as the standard and Codex's reader leave it.
+ * never handed on (`unfinished` says there was one), as the standard and Codex's reader leave it. Text that is read and
+ * belongs to no open event may be cut off in between (`rest`).
  */
 class EventReader {
   #at = 0;
   #line = 0;
   #name = "";
   #data: string[] | null = null;
+  /** Where the event that is being read began. */
+  #begun = 0;
   /** True once the stream ended inside an event: a field with no blank line after it. */
   unfinished = false;
 
@@ -469,6 +494,7 @@ class EventReader {
       // A CR read last may begin a CRLF: wait for what follows it.
       if (c === 13 && i + 1 === text.length && !ended) break;
       const line = text.slice(this.#line, i);
+      if (this.#data === null && this.#name === "") this.#begun = this.#line;
       if (c === 13 && text.charCodeAt(i + 1) === 10) i++;
       this.#line = i + 1;
       if (line === "") this.#dispatch(i + 1, events);
@@ -486,6 +512,15 @@ class EventReader {
     return events;
   }
 
+  /** What of `text`, read so far, still belongs to an event. The next text to read begins with it. */
+  rest(text: string): string {
+    const from = this.#data === null && this.#name === "" ? this.#line : this.#begun;
+    this.#at -= from;
+    this.#line -= from;
+    this.#begun = 0;
+    return text.slice(from);
+  }
+
   #field(line: string) {
     if (line.startsWith(":")) return;
     const colon = line.indexOf(":");
@@ -496,7 +531,7 @@ class EventReader {
   }
 
   #dispatch(end: number, events: StreamEvent[]) {
-    if (this.#data !== null || this.#name) events.push({ name: this.#name, data: this.#data?.join("\n") ?? null, end });
+    if (this.#data !== null || this.#name) events.push({ name: this.#name, data: this.#data?.join("\n") ?? null, start: this.#begun, end });
     this.#name = "";
     this.#data = null;
   }
@@ -526,6 +561,10 @@ function endsAnswer(event: Record<string, unknown> | null): boolean {
   if (event.type === "error") return TERMINAL_ERRORS.has(String(errorOf(event).code));
   return event.type === "response.failed" || (TERMINAL.includes(String(event.type)) && object(event.response));
 }
+
+/** True for a piece that only shows how far an answer is. What it brings comes again, whole, in the event that ends its item. */
+const onlyProgress = (event: Record<string, unknown> | null): boolean =>
+  !!event && typeof event.type === "string" && event.type.endsWith(".delta") && event.headers === undefined && event.response === undefined;
 
 /** A decoder as a web stream pair: bytes in, bytes out. */
 type BytePair = { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> };
@@ -757,21 +796,26 @@ function zstdFrames(route: string, bytes: number): BytePair {
 
 /**
  * A provider's answer stream, read up to and with the event that ends it (as Codex reads it: nothing after that event
- * counts), and at most `bytes` of it once decoded (`compressedBy`). What goes wrong is an `AnswerProblem` naming
- * `route`.
+ * counts), and at most `bytes` of it once decoded (`compressedBy`). Of the pieces that only show how far an answer is, one
+ * of each kind is kept, so that an answer of any length fits. A provider that says nothing for `silenceMs` is given up.
+ * What goes wrong is an `AnswerProblem` naming `route`, a `LostAnswer` when the answer did not come to its end.
  */
-export async function streamText(response: Response, bytes = STREAM_LIMIT, route = "ChatGPT"): Promise<string> {
+export async function streamText(response: Response, bytes = STREAM_LIMIT, route = "ChatGPT", silenceMs = SILENCE_MS): Promise<string> {
   const raw = response.body?.getReader();
   if (!raw) throw new AnswerProblem(route + "'s answer had no body");
   const read = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const silence = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new LostAnswer(route + "'s answer stopped arriving")), silenceMs); });
     try {
-      return await reader.read();
+      return await Promise.race([reader.read(), silence]);
     } catch (error) {
       if (error instanceof AnswerProblem || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"))) throw error;
       // A decoder's own refusal (zlib's Z_ and ZSTD_ codes): the bytes are not what their coding says.
       const code = (error as { code?: unknown } | null)?.code;
       if (typeof code === "string" && /^(?:Z|ZSTD)_/.test(code)) throw new AnswerProblem(route + "'s answer could not be read");
-      throw new AnswerProblem(route + "'s answer stopped arriving");
+      throw new LostAnswer(route + "'s answer stopped arriving");
+    } finally {
+      clearTimeout(timer);
     }
   };
   let reader: ReadableStreamDefaultReader<Uint8Array> = raw;
@@ -797,18 +841,32 @@ export async function streamText(response: Response, bytes = STREAM_LIMIT, route
       },
       cancel: (reason) => raw.cancel(reason),
     });
-    const pair = compressedBy(response.headers.get("content-encoding"), Buffer.concat(head), route, bytes);
+    const pair = compressedBy(response.headers.get("content-encoding"), Buffer.concat(head), route, READ_LIMIT);
     reader = (pair ? body.pipeThrough(pair) : body).getReader();
     const text8 = new TextDecoder("utf-8", { fatal: true });
     const events = new EventReader();
-    let text = "", size = 0;
+    const shown = new Set<unknown>();
+    // What is kept of the answer, the text of the event that is still coming, and how much went by that was neither an event
+    // nor a piece of one.
+    let kept = "", text = "", idle = 0, size = 0;
     while (true) {
       const { done, value } = await read(reader);
-      if (done) return text + decode(text8, undefined, route);
+      if (done) return kept + text + decode(text8, undefined, route);
       size += value.length;
-      if (size > bytes) throw new AnswerProblem(route + "'s answer was larger than the room reads");
       text += decode(text8, value, route);
-      for (const event of events.read(text)) if (endsAnswer(eventObject(event))) return text.slice(0, event.end);
+      let from = 0;
+      for (const event of events.read(text)) {
+        const data = eventObject(event);
+        const progress = onlyProgress(data) && shown.size === shown.add(data!.type).size;
+        if (!progress) kept += text.slice(event.start, event.end);
+        idle += event.start - from;
+        from = event.end;
+        if (endsAnswer(data)) return kept;
+      }
+      const rest = events.rest(text);
+      idle += text.length - rest.length - from;
+      text = rest;
+      if (kept.length + idle + text.length > bytes || size > READ_LIMIT) throw new AnswerProblem(route + "'s answer was larger than the room reads");
     }
   } finally {
     await reader.cancel().catch(() => {});
@@ -871,7 +929,8 @@ export interface AnswerRead {
  * ended inside does not count, and nothing after the end counts. An `interrupted` incomplete response is a finished one
  * with `end_turn` false, as in Codex; an `end_turn` of null is none, as Codex reads it (`Option<bool>`,
  * sse/responses.rs:119), and any other that is not true or false is unreadable. What is wrong is an
- * `AnswerProblem` naming `route` (who answered), with what kind of answer it was.
+ * `AnswerProblem` naming `route` (who answered), with what kind of answer it was: a `LostAnswer` for a stream that ended
+ * before its answer did.
  */
 export function completed(sse: string, model: string, read: AnswerRead = {}): Record<string, unknown> {
   const { served = null, route = "ChatGPT", kind = null, lite = false } = read;
@@ -888,7 +947,7 @@ export function completed(sse: string, model: string, read: AnswerRead = {}): Re
     declared.mismatch = true;
   };
   if (served !== null) eachHeaderValue(served, declare);
-  const unread = (what: string) => new AnswerProblem(withShape(route + "'s answer " + what, answerShape(sse, kind)));
+  const unread = (what: string, shape = answerShape(sse, kind)) => new AnswerProblem(withShape(route + "'s answer " + what, shape));
   for (const raw of new EventReader().read(sse, true)) {
     const event = eventObject(raw);
     if (!event) continue;
@@ -920,7 +979,9 @@ export function completed(sse: string, model: string, read: AnswerRead = {}): Re
   }
   if (!final) {
     if (notice !== undefined) throw new AnswerProblem(route + "'s answer reported an error" + (notice ? ": " + notice : ""));
-    throw unread("ended before it finished");
+    const shape = answerShape(sse, kind), { message } = unread("ended before it finished", shape);
+    // Another body in place of a stream comes again the same.
+    throw new (declared.mismatch || (shape.body !== null && sse.trim()) ? AnswerProblem : LostAnswer)(message);
   }
   if (!declared.count) throw new AnswerProblem(route + "'s answer came from another model (unnamed)");
   if (declared.mismatch) {
@@ -1032,20 +1093,24 @@ export function withShape(line: string, shape: AnswerShape, noItems = true): str
   return said ? line + " (" + said + ")" : line;
 }
 
-// A reasoning item the host may carry back on a Lite job: the provider's own, with its encrypted content, or null for
-// one the host cannot check (it is then left out, as before 0.1.23).
-function keptReasoning(raw: Record<string, unknown>): Record<string, unknown> | null {
+// A reasoning item the host may carry back: the provider's own, with its encrypted content, or null for one the host cannot
+// check (it is then left out, as before 0.1.23). A standard request carries it as it came, a Lite one in Codex's form.
+function keptReasoning(raw: Record<string, unknown>, lite: boolean): Record<string, unknown> | null {
   const summary = raw.summary ?? [];
   if (
     !validId(raw.id) ||
-    typeof raw.encrypted_content !== "string" || Buffer.byteLength(raw.encrypted_content) > 256 * 1024 ||
+    typeof raw.encrypted_content !== "string" || Buffer.byteLength(raw.encrypted_content) > 8 * 1024 * 1024 ||
     !Array.isArray(summary) ||
     !summary.every((part) => object(part) && part.type === "summary_text" && typeof part.text === "string")
   )
     return null;
+  if (!lite) return raw;
   return { type: "reasoning", id: raw.id, summary: summary.map((part) => ({ type: "summary_text", text: part.text })),
     content: null, encrypted_content: raw.encrypted_content };
 }
+
+/** The most characters of an answer that the room's stream also carries in pieces. */
+const LONG_TEXT = 32 * 1024;
 
 /**
  * Why an answer's items cannot reach the room: what the item is, in fixed labels only (`itemPhrase`, the known tools,
@@ -1064,20 +1129,30 @@ export class ItemProblem extends Error {
 // same turn when it is false: then an answer with no item but reasoning, or none at all, passes as that continuation,
 // metered like any other, its reasoning kept for the next request (`pending`), as Codex takes it. Otherwise an answer
 // with no item the room can be given, and what the room cannot be given, is an `ItemProblem`.
-export function guestStream(output: unknown, call: number, usage: object, plan: boolean, endTurn?: boolean) {
+export function guestStream(output: unknown, call: number, usage: object, plan: boolean, endTurn?: boolean, lite = false) {
   if (!Array.isArray(output)) throw new ItemProblem("no items", true);
   const upstream: [string, KeptItem][] = [];
-  // The answer's reasoning goes back before its first item, as Codex sends it.
-  const reasoning = plan ? output.flatMap((raw) => object(raw) && raw.type === "reasoning" ? [keptReasoning(raw)] : [])
-    .filter((item): item is Record<string, unknown> => item !== null) : [];
+  // Reasoning goes back where it came: before the item that followed it.
+  let reasoning: Record<string, unknown>[] = [];
+  const thoughts = (raw: unknown): boolean => {
+    if (!object(raw) || raw.type !== "reasoning") return false;
+    const kept = keptReasoning(raw, lite);
+    if (kept) reasoning.push(kept);
+    return true;
+  };
   const items = output
-    .filter((raw) => !(object(raw) && raw.type === "reasoning"))
-    .map((raw, i) => {
+    .flatMap((raw) => {
+      if (thoughts(raw)) return [];
+      const before = reasoning;
+      reasoning = [];
+      return [{ raw, before }];
+    })
+    .map(({ raw, before }, i) => {
       if (!object(raw)) throw new ItemProblem("an item the room cannot read");
       if (raw.status != null && raw.status !== "completed")
         throw new ItemProblem(itemPhrase(raw.type) + " that is " + (known(STATUSES, raw.status) ?? "not completed"));
       const id = "item_" + call + "_" + i;
-      const kept: KeptItem = { ...(validId(raw.id) && { id: raw.id }), ...(i === 0 && reasoning.length > 0 && { reasoning }) };
+      const kept: KeptItem = { raw, ...(validId(raw.id) && { id: raw.id }), ...(before.length > 0 && { reasoning: before }) };
       if (raw.type === "function_call" && raw.name === "room_shell") {
         if (raw.namespace != null && !(plan && (raw.namespace === "room" || raw.namespace === "functions"))) {
           const namespace = known(NAMESPACES, raw.namespace);
@@ -1127,7 +1202,8 @@ export function guestStream(output: unknown, call: number, usage: object, plan: 
       item: { ...item, status: "in_progress", ...(item.type === "message" ? { content: [] } : { arguments: "" }) },
     });
     if (item.type === "message") {
-      for (const [j, part] of item.content.entries()) {
+      // The pieces only show how far an answer is, and Codex takes the whole item. A long one is not sent four times over.
+      if (item.content.reduce((sum, part) => sum + part.text.length, 0) <= LONG_TEXT) for (const [j, part] of item.content.entries()) {
         emit("response.content_part.added", { ...loc, content_index: j, part: { ...part, text: "" } });
         emit("response.output_text.delta", { ...loc, content_index: j, delta: part.text });
         emit("response.output_text.done", { ...loc, content_index: j, text: part.text });
@@ -1138,7 +1214,8 @@ export function guestStream(output: unknown, call: number, usage: object, plan: 
     }
     emit("response.output_item.done", { ...loc, item });
   }
-  emit("response.completed", { response: { ...response, status: "completed", output: items, usage,
+  const long = items.some((item) => item.type === "message" && item.content.reduce((sum, part) => sum + part.text.length, 0) > LONG_TEXT);
+  emit("response.completed", { response: { ...response, status: "completed", output: long ? [] : items, usage,
     ...(endTurn !== undefined && { end_turn: endTurn }) } });
   const body = events
     .map((event) => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n")

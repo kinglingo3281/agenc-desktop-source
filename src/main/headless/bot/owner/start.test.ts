@@ -521,6 +521,7 @@ describe("an own Solana connection", () => {
     await seat.see("These are needed rarely");
     await seat.choose("2");
     await seat.see("It is free and shared by many people.");
+    expect(seat.prose).toContain("If it does not answer, the bot goes on through Solana's public connection until it does.");
     // What is no address needs no passphrase to say so.
     await seat.choose("1");
     await seat.see("Paste a Helius key");

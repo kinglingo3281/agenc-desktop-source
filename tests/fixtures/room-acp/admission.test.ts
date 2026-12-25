@@ -34,7 +34,7 @@ async function fixture({ onTestFinished }: TestContext) {
           "self-test",
           assets!,
           folder,
-          ...(modern ? ["room-acp-admission-v2"] : []),
+          ...(modern ? ["room-model-admission-v1"] : []),
           "admit",
           "external",
           kind,
@@ -59,13 +59,13 @@ async function fixture({ onTestFinished }: TestContext) {
 }
 
 it.skipIf(!assets)(
-  "requires the ACP admission capability from the calling wallet",
+  "requires a calling wallet that knows the chosen model's price",
   async (ctx) => {
     const { store, check, fake } = await fixture(ctx);
     store.save("grok", fake);
     expect(await check("public", false)).toMatchObject({
       ok: false,
-      failure: expect.stringContaining("wallet"),
+      failure: expect.stringContaining("Market update"),
     });
   },
   90000,
@@ -76,7 +76,7 @@ it.skipIf(!assets)(
   async (ctx) => {
     const { store, check, fake } = await fixture(ctx);
     store.save("grok", fake + "-revoked");
-    const advertised = (WALLET_CAPABILITIES as readonly string[]).includes("room-acp-admission-v2");
+    const advertised = (WALLET_CAPABILITIES as readonly string[]).includes("room-model-admission-v1");
     expect
       .soft(await check("public", advertised))
       .toMatchObject({ ok: false, failure: expect.stringContaining("verify") });

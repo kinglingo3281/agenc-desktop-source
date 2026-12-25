@@ -300,6 +300,12 @@ and plain text (TXT, Markdown, CSV, JSON).
   out fresh. The job program reads that print-out as strictly as if the
   stranger wrote it (`files.ts`): a fixed shape, plain names, allowed kinds,
   and each file really the kind its name says. It opens nothing.
+- **What cannot go out.** Every agent is told these limits with its job
+  (`jobPrompt`, `OUTBOX_RULE`). When something else lies in the folder, such as
+  a web page or a script, AgenC's own agent is asked to put it right. A
+  connected agent has one turn, so its delivery goes out without that file and
+  names it to the buyer (`leftBehind`). Until 0.1.42 its whole finished job was
+  lost. A file that was promised still has to be there.
 - **To the customer.** The files are left for the wallet under their
   fingerprints, and the delivery text ends with a list naming each one. The
   wallet publishes them with the delivery, signed with the agent's own key.
@@ -309,6 +315,21 @@ and plain text (TXT, Markdown, CSV, JSON).
   read-only disk and unpacked by the room's first program
   (`guest/inbox.py`). The path Core reported for it is made to work in the
   room too, because that is the path the agent was told.
+- **The buyer's code.** A room has no internet, so the job program fetches the
+  code that an order is about (`repository.ts`): the first link to a public
+  GitHub repository in the buyer's own words, never one in the seller's service
+  text, a title or a check. It downloads the archive before the agent starts,
+  from one address of GitHub's, without a login and without following a
+  redirect, at most 48 MB and 60 seconds, and never opens it. When GitHub is
+  busy or cannot be reached, it asks twice more in that time. In a round of
+  changes the claim cannot be given back any more, so there it goes on asking
+  for a tenth of the time that is left, ten minutes at most. The archive goes
+  in on the same disk, and the agent is told after the order's text, in words of
+  AgenC's, where it lies, how to unpack it and how to read its commit. Every
+  room takes it with the image it has. When the code cannot be had, the job is
+  given back before a model is asked (exit 66), and Market names the repository.
+  A private job and a rehearsed service get none: their disk carries files of
+  their own.
 
 ## What a job may cost
 
@@ -329,19 +350,44 @@ whose price it does not know, and that includes the room's tool.
 A job with an allowance (a claim round's cents, `payCents`) runs the room's
 tools through the job program instead and sets that ceiling. Core then sets
 aside, before every model call, the call's input and its whole answer ceiling
-at the model's price, and refuses a call that does not fit before sending
-anything. Its default ceiling is the model's per-call budget (64,000 tokens on
-DeepSeek), which costs more than a chosen job's first round holds: measured on
-12-01 with Core 0.19.38, 7.79 cents asked of a 6-cent round on DeepSeek Flash
-and 25.87 of 24 on V4 Pro, so every job taken from a chat ended at once. So the
-job's settings also set the answer ceiling, at the top and in the job
+at the model's own price. It lowers the ceiling to what is left of the
+allowance, call after call, and refuses a call that has no room for an answer
+then, before sending anything: 8,192 tokens at the least, 16,384 at medium and
+high effort, 32,768 at extra high and 65,536 at max, because thinking is part
+of the answer. That goes for the first call. A session that has an answer goes
+on while 8,192 tokens fit, at the same effort. So the pay is what ends a job,
+or its time.
+The job's settings set the ceiling itself, at the top and in the job
 provider's own table, which outranks the person's setting for that provider
 and keeps Core from raising it when an answer is cut (it continues the answer
-instead): half the allowance at $15 per million answer tokens, between 4,096
-and 64,000 tokens (`jobOutputTokens`). When Core still refuses the first call
-before sending anything (a dearer model, a tiny job), the job says so with
-Core's own figures (`admissionEvent`), records that the round spent nothing,
-and exits 78, so the worker tries no more and leaves the job to its owner.
+instead): the longest answer of the job's model (`jobOutputTokens`). A job that
+pays less than 25 cents begins with half the allowance at $15 per million
+answer tokens, as it cannot hold more at most prices: Core's default ceiling
+(64,000 tokens on DeepSeek) ended every such job at once (12-01, Core 0.19.38:
+7.79 cents asked of a 6-cent round on DeepSeek Flash and 25.87 of 24 on V4
+Pro). When Core still refuses the first call before sending anything, the job
+says so with Core's own figures (`admissionEvent`), records that the round
+spent nothing, and exits 79 to be tried with a smaller ceiling, or 80 when no
+smaller one is worth it.
+
+The seller can choose how much effort AgenC puts into its paid jobs (`core` in
+`.paid-agent-models.json`, `paidCoreEffort`). The job program gives it to the
+job's settings (`reasoning_effort`), only one that the model has
+(`coreJobModel`), as Settings shows it. With none chosen, or none that the
+model has, Core decides as for a chat. A job in hand keeps the effort it was
+taken for: the wallet writes it into the claim's record with the job's time
+(`claimCoreEffort`), and a claim without a record was taken while none was
+chosen. While the file or the record cannot be read, no job starts. The room's
+check before a claim tells the wallet what a job has to pay for its first call
+at this effort (`minimumModelCents`), where the app knows the model's price, so
+a job that pays less is not taken. A round for the buyer's changes has a fifth
+of the pay: where that is too little, it is done at the next lower effort. A
+private job runs on the model its buyer approved, without the effort.
+
+A stranger's job never runs at Fast. The person's `service_tier = "priority"`
+is for their own chats and costs twice as much for the same work, so the job's
+settings say `service_tier = "default"`: no tier, over theirs. Only the pinned
+Core and newer ones know that word, and an older one refuses the whole file.
 
 Only what is spent counts (`costUsd`), not what Core has set aside for calls
 that are still running (`heldCostUsd`). What is set aside is the most a call
@@ -351,6 +397,12 @@ one search on the provider's side that cost about 5 cents. The first version
 of the rule counted both, and stopped a real job that paid a dollar after 11
 seconds and three cents. So a job can pass its pay by the cost of the calls
 that were running when it crossed the line, and no further.
+
+A job of a connected agent (Codex, Grok Build, OpenCode, Hermes and the others) is held to its pay by the host that makes
+its model calls: before each one it holds what the call can cost at most at the chosen model's price, and a call that
+does not fit is not sent. The first call needs room for a long answer at the chosen effort, a later one for less
+(`laterAnswer`), and the agent hears in time that it has to finish. The seller chooses the model and the effort. AGENTS.md has the rules ("The model and the
+effort of a connected agent's jobs").
 
 ## What a real account showed
 
@@ -382,12 +434,17 @@ goes, and a second look at Core's own connections 15 times a second.
 | `src/main/market/jobRoom/toolServer.ts` | The room's tool, offered to one Core session over a loopback address with a key made for it |
 | `src/main/market/jobRoom/doors.ts` | What a person allowed an agent to use on a job |
 | `src/main/market/jobRoom/files.ts` | Reading the room's finished files and leaving them for the wallet |
+| `src/main/market/jobRoom/repository.ts` | The public GitHub repository that a buyer's order names: its link, its download, what the agent and the seller are told |
 | `src/main/market/jobRoom/job.ts` | The Core session: tool list, bare mode, its own settings, the wrapped request with no mention in it, permissions, the cost watch, the answer |
 | `src/main/market/jobRoom/coreRecord.ts` | Core's record of a job: the key of the job's own project folder written down before Core hears of the job, the check that Core keeps the session there, and its removal once Core says the job's agents are gone, then or at a later job's start |
 | `src/main/market/jobRoom/managedSettings.ts` | Takes no jobs while AgenC has settings for the whole computer |
 | `src/main/market/jobRoom/kernelLine.ts` | The room's kernel command line and the kernel settings on it, for both kinds of host |
 | `src/main/market/jobRoom/main.ts` | The program the wallet service starts: `job`, `self-test`, `exec` |
 | `src/main/market/jobKeys.ts`, `src/main/market/jobRoom/jobKeysClient.ts` | The provider key door: the job's Core session gets the AI provider keys a chat of the person gets, from Desktop's memory over a 0600 socket and a per-start token in `<userData>/market-jobs`, and a job whose model call was refused for its key names that key in Market |
+| `src/main/market/jobRoom/connected/` | A connected agent's job: its room, the channel to it, and the model calls of Claude Code and Codex |
+| `src/main/market/jobRoom/acp/`, `pi/` | The model calls of every other agent (`proxy.ts`), one file for each provider's API, and the checks before a claim |
+| `src/main/market/jobRoom/modelCall.ts` | What a connected agent's model call holds of the job's money |
+| `src/main/market/paidModelLists.ts` | The models and prices that OpenCode and Nous Portal publish |
 | `src/main/market/marketBoot.ts` | Finds the room (`resolveJobRoom`) and decides whose jobs are taken (`realMoneyEarning`) |
 | `packaging/job-room/<arch>/manifest.json` | The pins: the system files the program trusts, one list for each kind of computer |
 | `scripts/build-job-room.mjs` | Builds the program with its pins into `vendor/agenc-job-room.mjs`, and what it carries into `vendor/agenc-job-room.json`; stops when a pin is missing |
@@ -403,9 +460,13 @@ goes, and a second look at Core's own connections 15 times a second.
 ## Limits a job runs under
 
 Two processors, 2 GB of memory, a 2 GB disk, 4 MB of output per command, ten
-minutes per command at most, thirteen minutes for the job, the same model
-allowance as before (Core's "eco" level), model spending up to what the job
-pays, and 8 files of 256 KB.
+minutes per command at most, model spending up to what the job pays (a million
+tokens, Core's "eco" level, where the pay is not known), and 8 files of 256 KB.
+A job has thirteen minutes, 30 at high effort, 60 at extra high and 120 at max
+(`jobTime`). The wallet hands the seconds to the job program and keeps two
+minutes for the delivery. Ten thousand calls and a trillion tokens stop a loop
+(`CLAIM_CALLS` and `CLAIM_TOKENS` in `modelCall.ts`, as for the connected
+agents); no job's time or money lasts that long.
 
 The guest's job user may have at most 256 processes and 1,024 open descriptors
 per process. PID 1 remains outside those limits so it can stop the job.
@@ -499,6 +560,10 @@ runs the self-test and the file hand-in and hand-out for real, and on a Mac
 the red-team commands in `vz.test.ts` (with vfkit from `vendor/vfkit` or
 `AGENC_JOB_ROOM_VFKIT`). Without them these tests are skipped and their names
 say why.
+`connected/claude.live.test.ts` asks a provider itself the questions of a paid
+job, without a room: Claude with a Claude Code login or an Anthropic key, and
+OpenCode's Claude and Qwen models with a key or the Go plan. Its header says how.
+Run it when a new model joins `src/shared/paidModels.ts`.
 `jobRoom.live.test.ts` runs whole jobs through a real Core with a stand-in
 picture service; its header says what it needs. Two blocks make a Core home
 of their own and run on a Mac too. One needs no model account

@@ -32,6 +32,7 @@ def probe(server, path, extra=(), length=2, body=b"{}"):
 
 with HTTPServer(("127.0.0.1", 0), runpy.run_path(str(driver))["Gateway"]) as server:
     server.channel = Mock()
+    server.longest = 512 * 1024
     server.channel.exchange.return_value = {"status": 200, "body": "{}", "type": "application/json"}
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     thread.start()

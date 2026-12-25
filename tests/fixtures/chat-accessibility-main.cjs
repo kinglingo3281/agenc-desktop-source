@@ -101,6 +101,12 @@ async function run() {
     await until(() => exists(".session-meta"), "Open chat");
     if (look) assert.ok(await js("Array.from(document.querySelectorAll('.transcript-zone [aria-live], .transcript-zone [role=alert]')).every(el => !el.textContent.trim())"), "Opening history spoke a previous reply");
   }
+  /** The window that picks files takes folders too only on a Mac. Elsewhere the folders have a line of their own below. */
+  async function filesIsFirst() {
+    const apart = await js("window.agenc.platform !== 'darwin'");
+    await focusIs("menuitem", apart ? /^Files$/ : /^Files and folders$/);
+    return apart;
+  }
   async function menuControls(theme) {
     await load(theme);
     await tabTo(".composer textarea");
@@ -109,7 +115,7 @@ async function run() {
     await key("Tab");
     await focusIs("button", /^Add$/);
     await key("Enter");
-    await focusIs("menuitem", /^Files and folders$/);
+    if (await filesIsFirst()) { await key("Down"); await focusIs("menuitem", /^Folders$/); }
     await key("Down"); await focusIs("menuitemcheckbox", /.+/);
     await namedControls();
     await key("Escape"); await focusIs("button", /^Add$/);
@@ -336,7 +342,7 @@ async function run() {
       await until(async () => !await exists(".tl-restore-pop"), "Restore closed first");
       assert.equal(await count(), "1 of 24");
       await tabTo(".add-btn"); await key("Enter");
-      await focusIs("menuitem", /^Files and folders$/);
+      await filesIsFirst();
       await key("Escape"); await focusIs("button", /^Add$/);
       assert.equal(await count(), "1 of 24");
       await key("K", ["control"]);

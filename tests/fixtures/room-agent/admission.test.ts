@@ -12,7 +12,6 @@ import { checkRoomProvider, readJobKeys } from "../../../src/main/market/jobRoom
 import { serveJobKeys } from "../../../src/main/market/jobKeys.js";
 import { readRoomCheckFailure } from "../../../src/main/market/jobFailure.js";
 import { CODEX_PLAN_PAID_JOBS, CODEX_PLAN_UNAVAILABLE } from "../../../src/shared/paidAgent.js";
-import { PLAN_MIN_CENTS } from "../../../src/main/market/jobRoom/connected/codex/responses.js";
 
 // A stand-in ChatGPT plan access token: only the account claim the room's check sends as chatgpt-account-id.
 const b64 = (v: object) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -21,7 +20,7 @@ const planAccess = (tail: string) =>
 
 async function roomReport(assets: string, folder: string, source: string, work: string, secrets: string[], command?: string,
   stop?: "during-vm" | "during-probe") {
-  const child = spawn(process.execPath, [resolve("vendor/agenc-job-room.mjs"), "self-test", assets, folder, ...(command ? [command] : []), "admit", source, work],
+  const child = spawn(process.execPath, [resolve("vendor/agenc-job-room.mjs"), "self-test", assets, folder, ...(command ? [command] : []), "room-model-admission-v1", "admit", source, work],
     {timeout:100_000,env:{...process.env,AGENC_JOB_WALLET_PID:String(process.pid)},stdio:["ignore","pipe","pipe","pipe"]});
   let stdout = "", stderr = "";
   child.stdout!.on("data", chunk => { stdout += chunk; });
@@ -170,10 +169,9 @@ it.skipIf(!codexAssets)("admits both Codex logins only for public work and quote
         expect(await check(kind)).toMatchObject({ok:false, failure:expect.stringContaining("Core")});
       const ready = await check("public");
       passed(ready);
-      // A plan call is priced from the request the room sends: 5 cents for the smallest one (0.1.23; 78 before).
-      expect(ready.minimumModelCents).toBe(plan ? PLAN_MIN_CENTS : undefined);
+      // What a job has to pay stands in the models' file, not in the room's report.
+      expect(ready.minimumModelCents).toBeUndefined();
       if (plan) {
-        expect(PLAN_MIN_CENTS).toBe(5);
         // The check's test request, refused by the route: no claim, and why in the check's own words, kept for Desktop.
         probe.refuse = true;
         const refusedProbe = await roomReport(codexAssets!, folder, "external", "public", [key, session.access]);

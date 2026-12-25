@@ -16,6 +16,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it, vi } from "vitest";
 import type { MarketCallResult } from "../../shared/market.js";
 import { CODEX_PLAN_PAID_JOBS, CODEX_PLAN_UNAVAILABLE } from "../../shared/paidAgent.js";
+import { modelsFor, startingModels, type PaidModelChoice } from "../../shared/paidModels.js";
 import type { PaidAgentChoice } from "../../shared/paidRoomAgents.js";
 import { WalletClientError, type WalletClient } from "../../vendor/agenc-wallet/socket-client.js";
 import { installDesktopSchemaBoundary } from "../desktopSchemaBoundary.js";
@@ -31,7 +32,7 @@ const GAVE_BACK = "This agent gave this job back, so it cannot take the same job
 vi.mock("electron", () => ({ app: {}, net: {}, Notification: class {}, safeStorage: {} }));
 
 /** Market's host with Settings' state as a stand-in: no wallet runs, no login or key is read. */
-function host(options: { choice?: PaidAgentChoice; kept?: { line: string; at: number } | null; paired?: string } = {}) {
+function host(options: { choice?: PaidAgentChoice; model?: PaidModelChoice; kept?: { line: string; at: number } | null; paired?: string } = {}) {
   return new MarketHost({
     userDataPath: mkdtempSync(join(tmpdir(), "agenc-take-refusal-")),
     resolveService: () => null,
@@ -39,7 +40,7 @@ function host(options: { choice?: PaidAgentChoice; kept?: { line: string; at: nu
     serviceEnv: () => ({}),
     unlockSecret: () => Buffer.alloc(32),
     earnExecutor: () => null,
-    paidAgentState: () => ({ choice: options.choice ?? "claude-code", available: true }),
+    paidAgentState: () => ({ choice: options.choice ?? "claude-code", available: true, ...(options.model && { model: options.model }) }),
     paidJobKeyMissing: () => false,
     earningChoice: { takeJobs: () => true, setTakeJobs: () => {}, environment: () => null, room: () => ({ available: true }) },
     // The room's check keeps its sentence when it refuses; a take asked later than that sees none of it.
@@ -97,6 +98,25 @@ describe("the words a take the room refused gets", () => {
     expect(host({ choice: "codex-plan" }).takeRefusal("agent_1", WALLET_ROOM_REFUSED, asked)).toBe(ROOM_CHECK_DID_NOT_PASS);
     expect(host({ choice: "codex-plan" }).takeRefusal("agent_1", WALLET_TAKE_UNVERIFIED, asked)).toBeNull();
     expect(h.takeRefusal("agent_1", GAVE_BACK, asked, "released")).toBeNull();
+  });
+
+  it("names the model that a job pays too little for, and what to do", () => {
+    const opus = modelsFor("claude-code").find(({ id }) => id === "claude-opus-5-6")!, haiku = startingModels["claude-code"];
+    const says = (options: Parameters<typeof host>[0], agent = "agent_1") => host(options).takeRefusal(agent, "This job pays too little for the model chosen for paid jobs.", asked, "room");
+    expect(says({ model: { model: opus, effort: "max" } })).toBe("This job pays too little for Claude Opus 5.6, max effort. Choose a cheaper model or less effort in Settings > Market.");
+    expect(says({ model: { model: opus, effort: "low" } })).toBe("This job pays too little for Claude Opus 5.6, low effort. Choose a cheaper model in Settings > Market.");
+    expect(says({ model: haiku })).toBe("This job pays too little for Claude Haiku 4.5. Choose a cheaper model in Settings > Market.");
+    expect(says({ choice: "core" })).toBe("This job pays too little for the model in Settings > Providers. Choose a cheaper one there, or less effort in Settings > Market.");
+    // A paired seller's peer has a model of its own.
+    expect(says({ model: haiku, paired: "agent_pair" }, "agent_pair")).toBeNull();
+    // It is no failure of the room: nothing that its check kept is said in its place.
+    expect(says({ model: haiku, kept: { line: LOGIN, at: asked + 10 } })).toContain("pays too little");
+    // The price for a picked job and the yes to it bring the same sentence, without a code.
+    const refused: MarketCallResult = { ok: false, error: { code: "NOT_ALLOWED", message: "This job pays too little for the model chosen for paid jobs.", retryable: true } };
+    const seller = host({ model: haiku });
+    for (const [method, params] of [["work.quote", { action: "claim" }], ["work.decide", { id: "work_1", approve: true }]] as const)
+      expect(withTakeWords(method, params, refused, (said, code) => seller.takeRefusal("agent_1", said, asked, code)))
+        .toMatchObject({ ok: false, error: { message: "This job pays too little for Claude Haiku 4.5. Choose a cheaper model in Settings > Market." } });
   });
 
   it("says the sentence the room's check kept for this take, and the general line when it kept none", () => {

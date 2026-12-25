@@ -6,6 +6,8 @@ export const PROVIDER_BALANCE_MAX_BYTES = 64 * 1024;
 interface BalanceEndpoint {
   readonly url: string;
   readonly keyName: string;
+  /** Where the documented body is larger than the default bound. */
+  readonly maxBytes?: number;
   readonly parse: (payload: unknown) => readonly ProviderBalanceAmount[];
 }
 
@@ -62,6 +64,39 @@ const endpoints: Readonly<Record<string, BalanceEndpoint>> = {
       return [{ currency: "USD", available: amount(data.available_balance), granted: amount(data.voucher_balance), cash: amount(data.cash_balance) }];
     },
   },
+  // The endpoint Core's /usage reads for Venice (llm/provider-usage-client.ts):
+  // the key's own balances, beside a rate-limit row for every model, which
+  // makes the body grow with Venice's catalog.
+  venice: {
+    url: "https://api.venice.ai/api/v1/api_keys/rate_limits", keyName: "VENICE_API_KEY", maxBytes: 1024 * 1024,
+    parse(payload) {
+      const balances = object(object(object(payload).data).balances);
+      const value = (name: string): number | undefined =>
+        balances[name] === undefined || balances[name] === null ? undefined : amount(balances[name]);
+      const usd = value("USD"), diem = value("DIEM"), bundled = value("BUNDLED_CREDITS");
+      if (usd === undefined && diem === undefined && bundled === undefined) return invalid();
+      const amounts: ProviderBalanceAmount[] = [];
+      if (usd !== undefined) amounts.push({ currency: "USD", available: usd });
+      // As on Core's /usage line, DIEM and bundled credits show when there is
+      // some (Venice reports 0 for a plan without bundled credits), or when
+      // they are all Venice reported.
+      if (diem !== undefined && (diem !== 0 || amounts.length === 0)) amounts.push({ currency: "DIEM", available: diem });
+      if (bundled !== undefined && (bundled !== 0 || amounts.length === 0)) {
+        amounts.push({ currency: "USD", available: bundled, pool: "bundled" });
+      }
+      return amounts;
+    },
+  },
+  // Core's /usage reads the same pair as the credits left of the total.
+  abliteration: {
+    url: "https://api.abliteration.ai/v1/credits", keyName: "ABLIT_KEY",
+    parse(payload) {
+      const data = object(object(payload).data);
+      const total = amount(data.total_credits), used = amount(data.total_usage);
+      if (total < 0 || used < 0) return invalid();
+      return [{ currency: "USD", available: total - used }];
+    },
+  },
   openrouter: {
     url: "https://openrouter.ai/api/v1/key", keyName: "OPENROUTER_API_KEY",
     parse(payload) {
@@ -76,9 +111,9 @@ const endpoints: Readonly<Record<string, BalanceEndpoint>> = {
   },
 };
 
-async function readBoundedJson(response: Response, signal: AbortSignal): Promise<unknown> {
+async function readBoundedJson(response: Response, signal: AbortSignal, maxBytes: number): Promise<unknown> {
   const length = response.headers.get("content-length");
-  if (length !== null && (!/^\d+$/.test(length) || Number(length) > PROVIDER_BALANCE_MAX_BYTES)) return invalid();
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes)) return invalid();
   const mime = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (mime !== "application/json" || response.body === null) return invalid();
   const reader = response.body.getReader();
@@ -93,7 +128,7 @@ async function readBoundedJson(response: Response, signal: AbortSignal): Promise
       if (signal.aborted) throw new BalanceFailure("timeout");
       if (part.done) break;
       bytes += part.value.byteLength;
-      if (bytes > PROVIDER_BALANCE_MAX_BYTES) return invalid();
+      if (bytes > maxBytes) return invalid();
       parts.push(part.value);
     }
     const combined = new Uint8Array(bytes);
@@ -153,7 +188,7 @@ export function createProviderBalanceService(dependencies: ProviderBalanceDepend
         if (response.status === 429) throw new BalanceFailure("rate_limited");
         if (response.status === 408 || response.status === 504) throw new BalanceFailure("timeout");
         if (!response.ok) throw new BalanceFailure("network");
-        const balances = endpoint.parse(await readBoundedJson(response, controller.signal));
+        const balances = endpoint.parse(await readBoundedJson(response, controller.signal, endpoint.maxBytes ?? PROVIDER_BALANCE_MAX_BYTES));
         return { ...initial, status: balances.length ? "available" : "unavailable", balances, checkedAt: now(), message: balances.length ? initial.note : "This OpenRouter API key has no spending limit. Its account credit balance is not exposed by this endpoint." };
       } catch (error) {
         return failure(controller.signal.aborted ? "timeout" : error instanceof BalanceFailure ? error.code : "network");

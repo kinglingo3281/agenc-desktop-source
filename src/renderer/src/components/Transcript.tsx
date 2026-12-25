@@ -39,6 +39,8 @@ import { compactCanHelp, compactThenRetry } from "../compactChat.js";
 import { formatCount } from "../store.js";
 import { HISTORY_UNAVAILABLE_ID, isAutoCompactionLine, isTurnInterruption } from "../sessionProjection.js";
 import { imageAttachmentPathsFromContent, isAudioPath, parseVoiceTranscript } from "../audioNotes.js";
+import { isFolderPath } from "../../../shared/promptAttachments.js";
+import { FolderIcon } from "./ActionIcons.js";
 import { AgencLogo } from "./AgencLogo.js";
 import { Markdown, TimelineAnswerContext } from "./Markdown.js";
 import { goalNarrationDisplayText } from "../goalNarration.js";
@@ -256,7 +258,7 @@ export function visibleUserMessageFrom(text: string): VisibleUserMessage {
 /** Non-media attachments ride the message as named path lines for the
  * agent; the transcript turns them into file cards and keeps the bubble
  * to the user's words. */
-const ATTACHED_LINE = /^Attached file: (\/.+)$/gm;
+const ATTACHED_LINE = /^Attached (?:file|folder): (\/.+)$/gm;
 
 export function attachedFilesFrom(text: string): readonly string[] {
   return [...text.matchAll(ATTACHED_LINE)].map((match) => match[1] ?? "").filter((path) => path.length > 0);
@@ -289,14 +291,14 @@ function FileCards({ paths, inDesktop = false }: {
               // A page opens where pages open: the app's own browser.
               void window.agenc.browserShow(true).catch(() => {});
               void window.agenc.browserNewTab(path).catch(() => {});
-            } else if (inDesktop) {
+            } else if (inDesktop && !isFolderPath(path)) {
               openFileInDesktop(path);
             } else {
               void window.agenc.revealFolder(path).catch(() => {});
             }
           }}
         >
-          <span className="file-badge">{fileCardExtLabel(path)}</span>
+          <span className="file-badge">{isFolderPath(path) ? <FolderIcon /> : fileCardExtLabel(path)}</span>
           <span className="file-card-name">
             {path.split("/").filter(Boolean).pop() ?? path}
           </span>

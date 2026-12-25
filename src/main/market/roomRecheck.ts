@@ -5,6 +5,7 @@
  */
 import { spawn } from "node:child_process";
 import type { EarnReadiness } from "./earnReadiness.js";
+import { MODEL_ADMISSION } from "../../shared/paidAgent.js";
 
 /** A check told to stop closes its virtual computer first; one that has not after this long is ended. */
 const STOP_MS = 15_000;
@@ -13,7 +14,7 @@ const STOP_MS = 15_000;
 export function runRoomCheck(readiness: EarnReadiness, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const [command, ...args] = readiness.argv;
-    const check = spawn(command!, [...args, "room-acp-admission-v2", "admit", "external", "public"], {
+    const check = spawn(command!, [...args, MODEL_ADMISSION, "admit", "external", "public"], {
       // The pipe closes with this app, whatever ends it, and that stops the check too.
       stdio: ["ignore", "ignore", "ignore", "pipe"],
       env: { ...env, AGENC_JOB_WALLET_PID: String(process.pid) },

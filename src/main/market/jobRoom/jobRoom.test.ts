@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { README, repositoryArchive, toldCommands } from "../../../../tests/fixtures/repository/archive.js";
 import { deliveryFileProblem, MAX_DELIVERY_FILE_BYTES, splitDelivery, withFiles } from "../../../vendor/agenc-wallet/delivery-files.js";
 import { doorsFile, doorsText, MAX_PICTURES_PER_JOB, NO_DOORS, parseDoors, PICTURES_OFFERED, readDoors } from "./doors.js";
 import { emptyOutbox, EXPORT_COMMAND, leaveInOutbox, readExport } from "./files.js";
@@ -19,6 +20,7 @@ import { EventEmitter } from "node:events";
 import { HARMLESS_AT, JOB_STOPPED, jobEnvironment, jobOutputTokens, jobPrompt, jobSettings, jobStopSignal, jobTools, MAX_JOB_OUTPUT_TOKENS, mayRun, MIN_JOB_OUTPUT_TOKENS, PICTURE_TOOL, pictureTaker, runJob, spentTooMuch, stopTurnWith, WEB_SEARCH_TOOL, withoutMentions } from "./job.js";
 import { GUEST_HARDENING } from "./kernelLine.js";
 import { PROBE_SECRET_NAME, probeScript, readProbe, roomSelfTest } from "./probe.js";
+import { REPOSITORY_FILE, repositoryNote } from "./repository.js";
 import {
   closeRoom,
   commandImage,
@@ -151,7 +153,8 @@ describe("the virtual computer's parts", () => {
   });
 
   it("is the small machine type, with QEMU's own filter on", () => {
-    expect(args[args.indexOf("-M") + 1]).toMatch(/^microvm,accel=kvm,/);
+    // The kernel answers for every disk: QEMU's own half of a split interrupt controller loses an interrupt now and then.
+    expect(args[args.indexOf("-M") + 1]).toMatch(/^microvm,accel=kvm,kernel-irqchip=on,ioapic2=off,/);
     expect(args[args.indexOf("-sandbox") + 1]).toBe("on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny");
     expect(args[args.indexOf("-m") + 1]).toBe(String(ROOM_LIMITS.memoryMb));
     expect(args[args.indexOf("-smp") + 1]).toBe(String(ROOM_LIMITS.cpus));
@@ -553,12 +556,19 @@ describe("the job's session", () => {
 
   it("gives a job with an allowance an answer ceiling one call of it can hold, where Core reads it first", () => {
     // Without one, Core set aside 64,000 answer tokens a call and refused the first call of a chosen job (0.1.21).
-    expect([1, 6, 8, 24, 31, 100, 191, 192, 500].map(jobOutputTokens)).toEqual([333, 2000, 2666, 8000, 10333, 33333, 63666, 64000, 64000]);
+    expect([1, 6, 8, 24].map(cents => jobOutputTokens(cents))).toEqual([333, 2000, 2666, 8000]);
     expect(MIN_JOB_OUTPUT_TOKENS).toBe(128);
+    // On DeepSeek's prices such an answer is at most half of the allowance from 6 cents up (Flash) and from 17 (V4 Pro).
+    for (let cents = 6; cents < 25; cents += 1) expect(jobOutputTokens(cents) * 1.2e-6 * 100).toBeLessThanOrEqual(cents / 2);
+    for (let cents = 17; cents < 25; cents += 1) expect(jobOutputTokens(cents) * 3.96e-6 * 100).toBeLessThanOrEqual(cents / 2);
+    // Where the pay holds an answer worth its call, the model's own longest one: Core lowers it to what the pay covers.
     expect(MAX_JOB_OUTPUT_TOKENS).toBe(64_000);
-    // On DeepSeek's prices a call's answer is at most half of the allowance from 6 cents up (Flash) and from 17 (V4 Pro).
-    for (let cents = 6; cents <= 1000; cents += 1) expect(jobOutputTokens(cents) * 1.2e-6 * 100).toBeLessThanOrEqual(cents / 2);
-    for (let cents = 17; cents <= 1000; cents += 1) expect(jobOutputTokens(cents) * 3.96e-6 * 100).toBeLessThanOrEqual(cents / 2);
+    for (const cents of [25, 100, 1500]) {
+      expect(jobOutputTokens(cents)).toBe(64_000);
+      expect(jobOutputTokens(cents, { output: 128_000 })).toBe(128_000);
+    }
+    // At a chosen effort always: a job is done at it or not at all.
+    expect(jobOutputTokens(6, { output: 128_000, effort: "max" })).toBe(128_000);
     const top = (text: string) => text.split("\n").slice(0, text.split("\n").indexOf(""));
     const flash = jobSettings(NO_DOORS, { ...room, payCents: 6, provider: "deepseek" });
     expect(top(flash)).toEqual(expect.arrayContaining(["max_budget_usd = 0.06", "max_output_tokens = 2000"]));
@@ -567,7 +577,7 @@ describe("the job's session", () => {
     const grok = jobSettings(NO_DOORS, { ...room, payCents: 24, provider: "grok" });
     expect(grok).toContain("[providers.grok]\ncode_execution = false\nmax_output_tokens = 8000\n\n[providers.grok.collections]\n");
     const openai = jobSettings(NO_DOORS, { ...room, payCents: 100, provider: "openai" });
-    expect(openai).toContain("\n[providers.openai]\nmax_output_tokens = 33333\n");
+    expect(openai).toContain("\n[providers.openai]\nmax_output_tokens = 64000\n");
     for (const text of [flash, grok, openai]) {
       const tables = text.split("\n").filter((line) => line.startsWith("["));
       expect(new Set(tables).size, text).toBe(tables.length);
@@ -580,6 +590,20 @@ describe("the job's session", () => {
     expect(top(odd)).toContain("max_output_tokens = 2000");
     expect(odd).not.toContain("Deep Seek");
     expect(odd.split("\n").filter((line) => line.startsWith("[providers."))).toEqual(["[providers.grok]", "[providers.grok.collections]", "[providers.grok.remote_mcp]", "[providers.deepseek]"]);
+  });
+
+  it("never runs somebody's job at the person's Fast, and leaves the person's own job as they set it", () => {
+    const top = (text: string) => text.split("\n").slice(0, text.split("\n").indexOf(""));
+    for (const job of [room, { ...room, payCents: 1500, provider: "openai" }, { ...room, own: false }])
+      expect(top(jobSettings(NO_DOORS, job))).toContain('service_tier = "default"');
+    expect(jobSettings(NO_DOORS, { ...room, own: true })).not.toContain("service_tier");
+  });
+
+  it("runs a job at the effort the seller chose, over the one of the person's chats", () => {
+    const top = (text: string) => text.split("\n").slice(0, text.split("\n").indexOf(""));
+    expect(top(jobSettings(NO_DOORS, { ...room, payCents: 1500, provider: "anthropic", outputTokens: 128_000, effort: "max" })))
+      .toEqual(expect.arrayContaining(["max_budget_usd = 15", "max_output_tokens = 128000", 'reasoning_effort = "max"']));
+    expect(jobSettings(NO_DOORS, { ...room, payCents: 1500 })).not.toContain("reasoning_effort");
   });
 
   it("keeps an address exactly as written on an own or practice job in the room", () => {
@@ -824,6 +848,8 @@ describe("files on their way out of the room", () => {
     expect(read?.files.map((file) => [file.name, file.bytes.length])).toEqual([["chart.png", small.length], ["notes.txt", 6]]);
     expect(read?.skipped).toEqual(["big.txt: larger-than-256-kb"]);
     expect(readExport(print())).toEqual({ files: [], skipped: [] });
+    // The buyer's code is no file of the job's (repository.ts).
+    expect(readExport(print("SKIP buyers-repository.tar.gz kind-not-carried", "SKIP own.tar.gz kind-not-carried"))?.skipped).toEqual(["own.tar.gz: kind-not-carried"]);
   });
 
   it("are not read at all when the print-out is any other shape", () => {
@@ -939,6 +965,21 @@ describe("the room's self-test", () => {
     },
     60_000,
   );
+
+  it.skipIf(real.skip !== null)(`hands the buyer's repository in, and takes it for no file of the delivery${where}`, async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "agenc-room-code-")), { host, assets } = await ready(), room = await openRoom(host, assets, join(scratch, "room"));
+    try {
+      const code = repositoryArchive(), { unpack, commit } = toldCommands(repositoryNote(code, "/work/pictures"));
+      const opened = await runInRoom(room, `${unpack} && cat /work/repository/README.md && ${commit}`, 60, [{ name: REPOSITORY_FILE, bytes: code.bytes }]);
+      expect(opened).toMatchObject({ failure: null, exitCode: 0, output: README + code.commit + "\n" });
+      const printed = await runInRoom(room, EXPORT_COMMAND, 60);
+      expect(printed.output).toContain("SKIP " + REPOSITORY_FILE);
+      expect(readExport(printed.output)).toEqual({ files: [], skipped: [] });
+    } finally {
+      await closeRoom(room);
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it.skipIf(real.skip !== null)(
     `hands a picture in, and takes out only files a delivery can carry${where}`,

@@ -209,7 +209,8 @@ describe("assistant file paths", () => {
   });
 
   it("instructs the agent to describe generated media without printing its path", async () => {
-    const instructions = await readFile(new URL("../src/main/desktopTools.ts", import.meta.url), "utf8");
-    expect(instructions).toContain("When an image or video is generated, Desktop shows it in the chat. Do not print its file path; describe the result briefly.");
+    // Core says it with what the chat renders, on every platform (tests/renderer-contract.test.ts).
+    const { everyRequest } = JSON.parse(await readFile(new URL("./fixtures/core-rendering-text.json", import.meta.url), "utf8")) as { everyRequest: string };
+    expect(everyRequest).toContain("Generated images and videos show by themselves: do not print their file path.");
   });
 });

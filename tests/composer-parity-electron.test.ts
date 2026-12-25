@@ -43,7 +43,7 @@ it.skipIf(!hasBaseline)("preserves the disabled composer and exercises files, sk
                'src/'+ 'long-directory-name/'.repeat(8)+'reference.ts'],limited:false};},
           composerSkills:async(p)=>{calls.skills.push(p);return [{name:'review',description:'Review a change and check its behavior'},
             {name:'project:check',description:'Check this project'}];},
-          pickFile:async()=>{calls.attach++;return null;},
+          pickFile:async()=>{calls.attach++;return [];},
           pluginStatus:async()=>settingsCache.plugins,
         },{get:(target,key)=>key in target?target[key]:()=>Promise.resolve(undefined)});
         const root=createRoot(document.getElementById('root'));

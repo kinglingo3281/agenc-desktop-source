@@ -25,14 +25,19 @@ function file(): string {
 
 describe("the Desktop tools a call loaded", () => {
   it("counts what system.searchTools loaded, as Core reads its selections", () => {
-    // The two calls DeepSeek made in a real chat: a bare name Core did not resolve, then the exact one.
-    expect(desktopToolsOfCall("system.searchTools", { query: "market_find", select: "market_find" })).toEqual([]);
+    // The two calls DeepSeek made in a real chat: a bare name, which Core loads since 0.1.44's Core, then the exact one.
+    expect(desktopToolsOfCall("system.searchTools", { query: "market_find", select: "market_find" })).toEqual([find]);
     expect(desktopToolsOfCall("system.searchTools", { select: find, query: "market_find" })).toEqual([find]);
     expect(desktopToolsOfCall("system.searchTools", { select: [`mcp__agenc-desktop-control__market_post`, find] })).toEqual([post, find]);
     expect(desktopToolsOfCall("system.searchTools", { select: `${post}, ${find}` })).toEqual([post, find]);
     expect(desktopToolsOfCall("system.searchTools", { query: `select:${find},${post} services` })).toEqual([find, post]);
     expect(desktopToolsOfCall("system.searchTools", { select: "mcp.agenc-market.market_hire" })).toEqual(["mcp.agenc-market.market_hire"]);
     expect(desktopToolsOfCall("system.searchTools", { select: ["mcp.github.create_issue", "exec_command", "mcp.agenc-desktop-control.bad name"] })).toEqual([]);
+    // A group, as the chat's instructions name one, and a name that is none of Desktop's.
+    expect(desktopToolsOfCall("system.searchTools", { select: "terminal_*, market_post" })).toEqual([
+      ...["list", "open", "read", "run", "type", "close"].map(name => `mcp.agenc-desktop-control.terminal_${name}`), post]);
+    expect(desktopToolsOfCall("system.searchTools", { select: "desktop_routine_*" })).toHaveLength(8);
+    expect(desktopToolsOfCall("system.searchTools", { select: ["br*", "*", "spawn_agent", "browser_fly"] })).toEqual([]);
     expect(desktopToolsOfCall("system.searchTools", undefined)).toEqual([]);
     expect(desktopToolsOfCall("system.searchTools", "select:" + find)).toEqual([]);
   });

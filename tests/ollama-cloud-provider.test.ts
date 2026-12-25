@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { coreModels } from "./helpers/core-model-list.js";
 import { discoverOllamaCloudModels } from "../src/main/ollama-cloud-discovery.js";
 import { resolveProviderModelDiscoveryTarget } from "../src/main/provider-model-discovery-policy.js";
 import { providerEnvOverrides, scrubProviderSecrets } from "../src/main/providerEnvOverrides.js";
@@ -38,8 +39,7 @@ describe("Ollama Cloud account", () => {
   });
 
   it("keeps context, images and effort specific to each model", () => {
-    // 23 chat models Ollama serves (2026-11-20) and 6 retired rows marked unavailable.
-    expect(modelsForProvider("ollama-cloud")).toHaveLength(23);
+    expect(modelsForProvider("ollama-cloud").map((row) => row.model).sort()).toEqual(coreModels("ollama-cloud"));
     for (const [model, efforts] of [
       ["inkling-2-small", ["none", "low", "medium", "high", "max"]],
       ["kimi-k3.1-pro", ["none", "low", "medium", "high", "max"]],

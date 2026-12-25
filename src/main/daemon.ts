@@ -3014,6 +3014,15 @@ export class DaemonBridge {
     this.#push({ kind: "sessions-updated", sessions: this.#sessionsCache });
   }
 
+  /**
+   * The level known here may no longer be Core's: a switch to a model without it drops it, and Core then runs that model's
+   * own default. So the next message names the chat's level again.
+   */
+  #forgetSessionEffort(sessionId: string): void {
+    this.#effortReadVersions.set(sessionId, (this.#effortReadVersions.get(sessionId) ?? 0) + 1);
+    this.#sessionEfforts.delete(sessionId);
+  }
+
   #publishSessionVerbosity(sessionId: string, modelVerbosity: SessionVerbosity): void {
     this.#verbosityReadVersions.set(sessionId, (this.#verbosityReadVersions.get(sessionId) ?? 0) + 1);
     this.#sessionVerbosities.set(sessionId, modelVerbosity);
@@ -3090,8 +3099,9 @@ export class DaemonBridge {
       }
       const effort = coreSessionEffort(attach.runtimeSettings);
       // A valid attachment without the optional field is the older-Core case.
-      if (effort !== undefined && version === (this.#effortReadVersions.get(sessionId) ?? 0)) {
-        this.#publishSessionEffort(sessionId, effort);
+      if (version === (this.#effortReadVersions.get(sessionId) ?? 0)) {
+        if (effort !== undefined) this.#publishSessionEffort(sessionId, effort);
+        else if ((attach.runtimeSettings as { reasoningEffort?: unknown } | undefined)?.reasoningEffort === null) this.#forgetSessionEffort(sessionId);
       }
       // Core's durable value, null when inherited. It outranks local metadata.
       const verbosity = coreSessionVerbosity(attach.runtimeSettings);
@@ -4479,6 +4489,14 @@ export class DaemonBridge {
           }
           // Effort and response detail are separate settings. When both
           // change they go in one applyConfig, so Core takes both or neither.
+          // The renderer names the effort on every message; Core needs it only
+          // when it differs from what Core last reported for the session, as
+          // the TUI's /effort applies a change once.
+          if (!effortApplied && turn.reasoningEffort !== undefined &&
+            this.#sessionEfforts.get(turn.sessionId) === turn.reasoningEffort) {
+            this.#push({ kind: "session-effort-applied", sessionId: turn.sessionId, operationId: turn.operationId });
+            effortApplied = true;
+          }
           const effort = !effortApplied ? turn.reasoningEffort : undefined;
           const verbosity = !verbosityApplied ? this.#verbosityChange(turn) : undefined;
           if (effort !== undefined || verbosity !== undefined) {
@@ -4537,6 +4555,7 @@ export class DaemonBridge {
             verbosityApplied = false;
             // Only the revived runtime's own report may skip the re-apply.
             this.#sessionVerbosities.delete(turn.sessionId);
+            this.#forgetSessionEffort(turn.sessionId);
             await this.#reviveRuntime(setup.client, turn.sessionId, revivalsBeforeSend);
             this.#sessions.delete(turn.sessionId);
             await this.#sessionFor(turn.sessionId, setup.client, true, turn.expectedLightMode);
@@ -5002,6 +5021,7 @@ export class DaemonBridge {
           ? result.summary
           : `Model switched to "${request.model}".`;
       const sameSession = result.sessionId === request.sessionId;
+      if (result.applied === true) this.#forgetSessionEffort(request.sessionId);
       return {
         applied: result.applied === true,
         summary,
@@ -5545,6 +5565,7 @@ export class DaemonBridge {
     if (raw.eventType === "run_runtime_settings_changed" && this.#turnClients.get(sessionId) === client) {
       const effort = coreSessionEffort(raw.payload);
       if (effort !== undefined) this.#publishSessionEffort(sessionId, effort);
+      else if (raw.payload?.reasoningEffort === null) this.#forgetSessionEffort(sessionId);
       const verbosity = coreSessionVerbosity(raw.payload);
       if (verbosity !== undefined) this.#publishSessionVerbosity(sessionId, verbosity);
       // Core reports the whole overlay whatever the reason, and some changes

@@ -12,7 +12,7 @@ const electronPath = createRequire(import.meta.url)("electron") as string;
 
 /** Native renderer only; credential, endpoint and discovery APIs are all fakes. */
 describe.skipIf(process.platform === "linux")("provider grouping in Electron", () => {
-  it("keeps every cloud in one list without changing native or shared-slot credential routes", async () => {
+  it("keeps every cloud in one list, each native card on its own credential route", async () => {
     const directory = await mkdtemp(join(tmpdir(), "agenc-provider-groups-"));
     const rendererPath = join(directory, "renderer.js");
     const htmlPath = join(directory, "index.html");
@@ -69,12 +69,13 @@ describe.skipIf(process.platform === "linux")("provider grouping in Electron", (
                 return { groups, query: document.querySelector(".prov-search").value, mutations: mutations(), oldGroup: document.body.textContent.includes("More clouds"),
                   details: [...document.querySelectorAll(".prov-detail .prov-line-desc")].map(node => node.textContent.trim()),
                   credentialHints: [...document.querySelectorAll('.prov-detail [title]')].map(node => node.title).filter(title => title.endsWith('_API_KEY')),
+                  keyTitles: [...document.querySelectorAll('.prov-detail .prov-key-line .prov-line-title')].map(node => node.title),
                   controls: [...document.querySelectorAll(".prov-detail button")].map(node => node.textContent.trim()),
                   cloudProbes: [...calls.cloudProbes], localProbes: [...calls.localProbes] };
               },
               async storeKeys() {
                 const before = mutations();
-                api = { ...api, storedKeys: ["MOONSHOT_API_KEY", "OPENAI_COMPATIBLE_API_KEY"], credentialGeneration: 1 };
+                api = { ...api, storedKeys: ["MOONSHOT_API_KEY", "VENICE_API_KEY"], credentialGeneration: 1 };
                 render(); await settle();
                 return { before, after: mutations() };
               },
@@ -133,7 +134,10 @@ describe.skipIf(process.platform === "linux")("provider grouping in Electron", (
             await search("venice"); await click(".prov-name", "Venice AI");
             const veniceDetail = await state();
             await click(".prov-detail button", "Add key");
-            await click(".prov-detail button", "Use this endpoint");
+            await search("abliteration"); const abliterationSearch = await state();
+            await click(".prov-name", "abliteration.ai");
+            const abliterationDetail = await state();
+            await click(".prov-detail button", "Add key");
             await search("kimi"); await click(".prov-name", "Kimi (Moonshot)");
             const kimiDetail = await state();
             await click(".prov-detail button", "Add key");
@@ -147,7 +151,8 @@ describe.skipIf(process.platform === "linux")("provider grouping in Electron", (
             await click(".prov-detail button", "Remove");
             const final = await state();
             process.stdout.write("PROVIDER_GROUP_RESULT:" + JSON.stringify({ initial, expanded, collapsed, kimiSearch,
-              veniceSearch, localSearch, afterGrouping, veniceDetail, kimiDetail, storedRender, storedKimi, storedVenice, final, network }) + "\n");
+              veniceSearch, localSearch, afterGrouping, veniceDetail, abliterationSearch, abliterationDetail, kimiDetail, storedRender, storedKimi,
+              storedVenice, final, network }) + "\n");
             app.quit();
           } catch (error) { process.stderr.write(String(error.stack || error)); app.exit(1); }
         });
@@ -172,6 +177,7 @@ describe.skipIf(process.platform === "linux")("provider grouping in Electron", (
       expect(result.initial.groups[0].names).toHaveLength(6);
       expect(result.expanded.groups.map((group: { label: string }) => group.label)).toEqual(["Cloud", "Local"]);
       expect(result.expanded.groups[0].names.filter((name: string) => name === "Venice AI")).toHaveLength(1);
+      expect(result.expanded.groups[0].names.filter((name: string) => name === "abliteration.ai")).toHaveLength(1);
       expect(result.expanded.groups[0].names.filter((name: string) => name === "Kimi (Moonshot)")).toHaveLength(1);
       expect(result.expanded.groups[1]).toEqual({ label: "Local", names: ["Ollama", "LM Studio", "Custom endpoint"] });
       expect(result.collapsed.groups[0].names).toHaveLength(6);
@@ -180,28 +186,36 @@ describe.skipIf(process.platform === "linux")("provider grouping in Electron", (
       expect(result.localSearch.query).toBe("ollama");
       expect(result.kimiSearch.groups).toEqual([{ label: "Cloud", names: ["Kimi (Moonshot)"] }]);
       expect(result.veniceSearch.groups).toEqual([{ label: "Cloud", names: ["Venice AI"] }]);
+      expect(result.abliterationSearch.groups).toEqual([{ label: "Cloud", names: ["abliteration.ai"] }]);
+      expect(result.abliterationSearch.oldGroup).toBe(false);
       // "ollama" also matches the Ollama Cloud card, which sits with the clouds.
       expect(result.localSearch.groups).toEqual([{ label: "Cloud", names: ["Ollama Cloud"] }, { label: "Local", names: ["Ollama"] }]);
       for (const snapshot of [result.initial, result.expanded, result.collapsed, result.kimiSearch, result.veniceSearch, result.localSearch, result.afterGrouping]) {
         expect(snapshot.oldGroup).toBe(false);
         expect(snapshot.mutations).toEqual(noMutations);
       }
-      expect(result.veniceDetail.credentialHints.filter((line: string) => line === "OPENAI_COMPATIBLE_API_KEY")).toHaveLength(1);
-      expect(result.veniceDetail.controls).toContain("Use this endpoint");
+      // Venice has its own key now: the old preset's shared slot and its endpoint button are gone.
+      expect(result.veniceDetail.keyTitles).toEqual(["VENICE_API_KEY"]);
+      expect(result.veniceDetail.credentialHints).not.toContain("OPENAI_COMPATIBLE_API_KEY");
+      expect(result.veniceDetail.controls).toContain("Add key");
+      expect(result.veniceDetail.controls).not.toContain("Use this endpoint");
+      expect(result.abliterationDetail.keyTitles).toEqual(["ABLIT_KEY"]);
+      expect(result.abliterationDetail.controls).toContain("Add key");
       expect(result.kimiDetail.credentialHints.filter((line: string) => line === "MOONSHOT_API_KEY")).toHaveLength(1);
       expect(result.kimiDetail.controls).not.toContain("Use this endpoint");
       expect(result.storedRender.after).toEqual(result.storedRender.before);
       expect(result.storedKimi.controls).toContain("Update key");
       expect(result.storedVenice.controls).toContain("Update key");
       expect(result.final.mutations).toEqual({
-        keys: [{ provider: "openai-compatible", envVar: "OPENAI_COMPATIBLE_API_KEY" },
+        keys: [{ provider: "venice", envVar: "VENICE_API_KEY" }, { provider: "abliteration", envVar: "ABLIT_KEY" },
           { provider: "kimi", envVar: "MOONSHOT_API_KEY" }, { provider: "kimi", envVar: "MOONSHOT_API_KEY" },
-          { provider: "openai-compatible", envVar: "OPENAI_COMPATIBLE_API_KEY" }],
-        deletes: ["MOONSHOT_API_KEY", "OPENAI_COMPATIBLE_API_KEY"],
-        saves: [{ provider: "openai-compatible", url: "https://api.venice.ai/api/v1" }], auth: [], models: [],
+          { provider: "venice", envVar: "VENICE_API_KEY" }],
+        deletes: ["MOONSHOT_API_KEY", "VENICE_API_KEY"],
+        saves: [], auth: [], models: [],
       });
       expect(result.final.cloudProbes).toEqual(expect.arrayContaining([
         { provider: "kimi", url: "https://api.moonshot.ai/v1", envVar: "MOONSHOT_API_KEY" },
+        { provider: "venice", url: "https://api.venice.ai/api/v1", envVar: "VENICE_API_KEY" },
       ]));
       expect(result.final.cloudProbes.some((probe: { provider: string }) => probe.provider === "openai-compatible")).toBe(false);
       expect(result.network).toEqual([]);

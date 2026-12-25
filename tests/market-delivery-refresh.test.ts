@@ -539,6 +539,38 @@ it("reads costs again after a refused payment without resending the approval", a
   expect(f.calls[1]).toMatchObject({ quoteId: "new terms" });
 });
 
+it("says only that it pays until the job is paid, whatever the wallet says about the delivery meanwhile", async () => {
+  const f = await jobs();
+  await click(f.pay());
+  await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+  // The wallet has sent it: it can no longer be paid for, and the list still has the delivery.
+  Object.assign(f.costs, { id: "sent", canPay: false });
+  for (const updatedAt of [1, 2]) {
+    await f.draw({ updatedAt: f.job.updatedAt + updatedAt });
+    expect(f.box.textContent).not.toContain("Payment is unavailable.");
+    expect(f.button("Paying…").hasAttribute("disabled")).toBe(true);
+    expect(f.pay()).toBeUndefined();
+  }
+  await f.draw({ status: "paid", statusText: "Paid to the provider.", canApprove: false, canAskChanges: false, updatedAt: f.job.updatedAt + 3 });
+  expect(f.box.textContent).not.toMatch(/Payment is unavailable|checking this job again|Paying…/);
+  expect(f.calls).toHaveLength(1);
+});
+
+it("says again what it knows when a payment went out and the job never says so", async () => {
+  const f = await jobs();
+  await click(f.pay());
+  await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+  Object.assign(f.costs, { id: "sent", canPay: false });
+  await f.draw({ updatedAt: f.job.updatedAt + 1 });
+  expect(f.box.textContent).not.toContain("Payment is unavailable.");
+  await tick(21_000);
+  expect(f.box.textContent).toContain("Payment is unavailable.");
+  // Offered again, it can be paid again.
+  Object.assign(f.costs, { id: "again", canPay: true });
+  await click(f.button("Check the delivery again"));
+  expect(f.pay().hasAttribute("disabled")).toBe(false);
+});
+
 it.each(["Ask for changes", "Turn it down", "Approve and pay"])("clears the wallet's refusal for %s only once the payer has enough", async label => {
   const f = await jobs({ refusal: "NOT_ENOUGH_MONEY" });
   if (label !== "Approve and pay") {

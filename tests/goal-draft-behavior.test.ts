@@ -26,7 +26,9 @@ it.each([['chat', true], ['classic', false]] as const)('empties the Goal chat bo
       localStorage.setItem('agenc-desktop:last-provider','deepseek');localStorage.setItem('agenc-desktop:default-model','deepseek-v4-pro');
       installDevMock();window.agenc.platform='linux';window.agenc.timeline=${timeline};
       window.agenc.providerStatus=async()=>[{provider:'deepseek',usable:true,status:'usable'}];
-      const starts=[];const prompts=[];window.fixture={starts,prompts,terminal:false,hold:false,release:null,openChat:null};
+      const starts=[];const prompts=[];const saved=[];window.fixture={starts,prompts,saved,terminal:false,hold:false,release:null,openChat:null};
+      // A run that has already ended is forgotten again at once, so every one that was kept is written down.
+      const keep=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='agenc-desktop:goal-run')saved.push(value);return keep.call(this,key,value);};
       const create=window.agenc.createSession;window.agenc.createSession=async(...args)=>{
         if(window.fixture.openChat===null)await new Promise(release=>{window.fixture.openChat=release;});
         return create(...args);
@@ -115,7 +117,7 @@ it.each([['chat', true], ['classic', false]] as const)('empties the Goal chat bo
         result.goalChatWhileStarting=await js('return '+box);
         await open(plain);
         await js('window.fixture.release()');
-        await until('(localStorage.getItem("agenc-desktop:goal-run")||"").includes("mock-run-2")');
+        await until('window.fixture.saved.some(run=>run.includes("mock-run-2"))');
         await sleep(400);
         result.plainChatAfterSecondStart=await js('return '+box);
         await open(goal);

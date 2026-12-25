@@ -1,3 +1,5 @@
+import { isFolderPath } from "../../shared/promptAttachments.js";
+
 export type VoiceNoteStatus = "transcribing" | "ready" | "failed";
 
 export const MAX_VOICE_NOTE_BYTES = 10 * 1024 * 1024;
@@ -105,8 +107,8 @@ export function imageAttachmentPathsFromContent(
   return paths;
 }
 
-/** A line of the person's own words that starts like the line of an attached file. */
-const TYPED_LIKE_FILE = /^([ \t]*Attached) (?=file:)/gm;
+/** A line of the person's own words that starts like the line of an attached file or folder. */
+const TYPED_LIKE_FILE = /^([ \t]*Attached) (?=(?:file|folder):)/gm;
 
 export function formatComposerContent({
   text,
@@ -129,7 +131,7 @@ export function formatComposerContent({
       }
       return isImage(path) || isAudioPath(path) || /\.(?:mp4|webm|mov|m4v)$/i.test(path)
         ? `![attachment](${path})`
-        : `Attached file: ${path}`;
+        : `Attached ${isFolderPath(path) ? "folder" : "file"}: ${path}`;
     }),
   ]
     .filter((part) => part.length > 0)

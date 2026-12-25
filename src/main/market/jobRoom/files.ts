@@ -15,17 +15,26 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  AGREED_OUTPUT_KINDS,
   deliveryFileProblem,
   deliveryFileType,
   MAX_DELIVERY_FILE_BYTES,
   MAX_DELIVERY_FILES,
   type DeliveryFile,
 } from "../../../vendor/agenc-wallet/delivery-files.js";
+import { REPOSITORY_FILE } from "./repository.js";
 
 /** The command that prints the room's finished files. */
 export const EXPORT_COMMAND = "exec python3 -I /usr/local/lib/jobroom/export.py";
 /** Making a large picture small enough can take a little while. */
 export const EXPORT_SECS = 120;
+/**
+ * What a connected agent is told about its files, behind the words of its job. Its room only says where they go. AgenC's own
+ * agent reads it in `jobPrompt`, and is asked to put its files right when it did not keep to it.
+ */
+export const OUTBOX_RULE = `Give the result in your answer. Files go out from /work/outbox only: at most ${MAX_DELIVERY_FILES}, each of at most ` +
+  `${MAX_DELIVERY_FILE_BYTES / 1024} KB and of one of these kinds: ${AGREED_OUTPUT_KINDS}. Put code, a web page or a folder into one .zip file, and a patch into a .txt file. ` +
+  "Leave nothing else in that folder.";
 
 export interface ExportedFile {
   readonly name: string;
@@ -61,7 +70,8 @@ export function readExport(output: string): RoomExport | null {
     const line = lines[index]!;
     const skip = SKIP_LINE.exec(line);
     if (skip !== null) {
-      skipped.push(`${skip[1]}: ${skip[2]}`);
+      // With an empty outbox the room lists /work/pictures, where the buyer's code lies that the host itself handed in.
+      if (skip[1] !== REPOSITORY_FILE) skipped.push(`${skip[1]}: ${skip[2]}`);
       index += 1;
       continue;
     }
@@ -115,6 +125,37 @@ export async function leaveInOutbox(dir: string, files: readonly ExportedFile[])
     listed.push({ name: file.name, type, bytes: file.bytes.length, sha256 });
   }
   return listed;
+}
+
+const LEFT_BECAUSE: Readonly<Record<string, string>> = {
+  "kind-not-carried": "a delivery cannot carry this kind of file",
+  "not-a-file-a-delivery-carries": "it is not the kind of file its name says",
+  "larger-than-256-kb": "larger than 256 KB",
+  "too-many-files": `a delivery carries at most ${MAX_DELIVERY_FILES} files`,
+  "not-a-picture-that-fits": "a picture that cannot be opened or made small enough",
+  "not-regular": "a folder or a link",
+  "empty-or-huge": "empty or far too large",
+  "same-name-twice": "another file has the same name",
+};
+/**
+ * What the buyer reads about the files that a connected agent left and no delivery can carry (`RoomExport.skipped`). Such an
+ * agent has one turn, so it cannot be asked to put them right. Without this line its whole finished job would be lost for one
+ * web page in the folder, and the buyer can ask for changes. A file that was promised is never only named here (`outputRepairs`).
+ */
+export function leftBehind(skipped: readonly string[]): string {
+  if (skipped.length === 0) return "";
+  const lines = skipped.slice(0, MAX_DELIVERY_FILES).map(note => {
+    const at = note.lastIndexOf(": "), name = note.slice(0, at);
+    return `- ${name === "-" ? "a file or folder whose name cannot go out" : `${name}: ${LEFT_BECAUSE[note.slice(at + 2)] ?? "it could not be read"}`}`;
+  });
+  const more = skipped.length - lines.length;
+  return `\n\nFrom AgenC: some of the agent's files could not go out with this delivery.\n${lines.join("\n")}${more > 0 ? `\n- and ${more} more` : ""}`;
+}
+
+/** The same for the log, in a few lines: the wallet stops a program that writes more than 256 KB of them. */
+export function logLeftBehind(skipped: readonly string[], log: (line: string) => void): void {
+  for (const note of skipped.slice(0, MAX_DELIVERY_FILES)) log(`file left behind: ${note}`);
+  if (skipped.length > MAX_DELIVERY_FILES) log(`files left behind: ${skipped.length - MAX_DELIVERY_FILES} more`);
 }
 
 /** The agreement comes from the verified job brief. Only actual exported

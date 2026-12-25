@@ -32,7 +32,7 @@ it.skipIf(!assets)(
       try {
         const result = await promisify(execFile)(
           process.execPath,
-          [resolve("vendor/agenc-job-room.mjs"), "self-test", assets!, folder, "room-acp-admission-v2", "admit", "external", kind],
+          [resolve("vendor/agenc-job-room.mjs"), "self-test", assets!, folder, "room-model-admission-v1", "admit", "external", kind],
           { timeout: 90000 },
         );
         output = result.stdout;

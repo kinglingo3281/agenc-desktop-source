@@ -11,15 +11,16 @@ import { dirname, join, resolve } from "node:path";
 import { practiceResponse } from "../codex-room/practice-provider.mjs";
 import assert from "node:assert/strict";
 import { checkPiCapture } from "../room-pi/capture.mjs";
+import { answerStream } from "./claude-provider.ts";
 import { checkCapture } from "../room-acp/capture.mjs";
 import { connect } from "../../../scripts/timeline-e2e/cdp.mjs";
 const [root, app, assets, wallet, shots] = process.argv.slice(2).map((p) => resolve(p));
 const native = ["--acp", "--pi"].includes(process.argv[7]) ? process.argv[8] : undefined;
 const nativeRoutes = {
   grok: ["/v1/chat/completions", "grok-4.7"],
-  opencode: ["/inference/openai/v1/chat/completions", "kimi-k2.7-code"],
-  "pi-opencode-go": ["/inference/go/openai/v1/chat/completions", "kimi-k2.7-code"],
-  hermes: ["/v1/chat/completions", "qwen/qwen3-32b"],
+  opencode: ["/inference/openai/v1/chat/completions", "deepseek-v4.1-flash"],
+  "pi-opencode-go": ["/inference/go/openai/v1/chat/completions", "hy4"],
+  hermes: ["/v1/chat/completions", "qwen/qwen4-35b-a3b"],
   // Antigravity with a Gemini API key. Google keys travel in x-goog-api-key and the model is in the path.
   antigravity: ["/v1beta/models/gemini-3.8-flash:generateContent", "gemini-3.8-flash"],
 };
@@ -110,8 +111,8 @@ const provider = createServer(async (req, res) => {
     const paths = {
       "/v1/api-key": {api_key_disabled:false,api_key_blocked:false,team_blocked:false,acls:["api-key:model:*","api-key:endpoint:*"]},
       "/v1/models/grok-4.7": {id:"grok-4.7"},
-      ...(native === "hermes" && {"/v1/models": {data:[{id:hermesDeepseek ? "deepseek-v4-pro" : "qwen/qwen3-32b"}]}}),
-      "/console/api/v1/models": {opencode:{models:{"kimi-k2.7-code":{id:"kimi-k2.7-code"}}},"opencode-go":{models:{"kimi-k2.7-code":{id:"kimi-k2.7-code"}}}},
+      ...(native === "hermes" && {"/v1/models": {data:[{id:nativeRoutes.hermes[1]}]}}),
+      "/console/api/v1/models": Object.fromEntries(["opencode","opencode-go"].map(door => [door, {models:{"deepseek-v4.1-flash":{id:"deepseek-v4.1-flash"},hy4:{id:"hy4"}}}])),
     };
     if (Object.hasOwn(paths,req.url)) {res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(paths[req.url]));return;}
   }
@@ -131,7 +132,8 @@ const provider = createServer(async (req, res) => {
   if (
     !keyOk(req) ||
     req.method !== "POST" ||
-    !(native ? [nativeRoutes[native][0]] : routes).includes(req.url)
+    // Google answers a job on its streaming address and the login check on the plain one.
+    !(native ? [nativeRoutes[native][0], ...(google ? [nativeRoutes[native][0].replace(":g", ":streamG") + "?alt=sse"] : [])] : routes).includes(req.url)
   ) {
     res.writeHead(403).end();
     return;
@@ -157,7 +159,7 @@ const provider = createServer(async (req, res) => {
     const text = JSON.stringify(request.contents);
     calls.push({model:nativeRoutes[native][1], path:req.url, authorized:true, hasJobText:text.includes("neighbour"), atMs:Date.now()-started});
     res.setHeader("content-type","application/json");
-    res.end(JSON.stringify({candidates:[{finishReason:"STOP",content:{role:"model",parts:[{text:answer}]}}],
+    res.end(JSON.stringify({modelVersion:nativeRoutes[native][1],candidates:[{finishReason:"STOP",content:{role:"model",parts:[{text:answer}]}}],
       usageMetadata:{promptTokenCount:120,candidatesTokenCount:12,totalTokenCount:132}}));
     return;
   }
@@ -175,17 +177,16 @@ const provider = createServer(async (req, res) => {
     hasJobText: JSON.stringify(messages).includes("neighbour"),
     atMs: Date.now() - started,
   });
+  if (!native && req.url === routes[1]) {
+    res.writeHead(200, {"content-type":"text/event-stream"}).end(answerStream({type:"message", role:"assistant", model,
+      content:[{type:"text", text:answer}], stop_reason:"end_turn", usage:{input_tokens:120, output_tokens:12}}));
+    return;
+  }
   res.setHeader("content-type", "application/json");
   res.end(
     JSON.stringify(
       native ? {model,choices:[{finish_reason:"stop",message:{role:"assistant",content:answer}}],
-        usage:{prompt_tokens:120,completion_tokens:12,total_tokens:132,cost_in_usd_ticks:3120000}} : req.url.endsWith("count_tokens")
-        ? { input_tokens: 120 }
-        : {
-            content: [{ type: "text", text: answer }],
-            stop_reason: "end_turn",
-            usage: { input_tokens: 120, output_tokens: 12 },
-          },
+        usage:{prompt_tokens:120,completion_tokens:12,total_tokens:132,cost_in_usd_ticks:3120000}} : { input_tokens: 120 },
     ),
   );
 });
@@ -561,7 +562,7 @@ async function prove() {
   const modelDisk = inflateSync(Buffer.from(guest.disk, "base64"));
   assert.deepEqual(guest.interfaces, ["lo"]);
   assert.deepEqual(guest.boundary, { jobUid: 1000, relayUid: 1001, deviceUid: 1001, deviceMode: 0o600 });
-  assert.equal(modelDisk.length, 2 * (4096 + 1024 * 1024));
+  assert.equal(modelDisk.length, 2 * (4096 + (codex ? 1 : 8) * 1024 * 1024));
   for (const bytes of [packets, modelDisk]) {
     assert.ok(bytes.includes(Buffer.from("Bearer room-placeholder")));
     assert.ok(bytes.includes(Buffer.from(answer)));
@@ -579,8 +580,9 @@ async function prove() {
   writeFileSync(join(shots, "paid-job-loopback.pcap"), packets);
   writeFileSync(join(shots, "paid-job-model.raw"), modelDisk);
   assert.deepEqual(
-    calls.map((c) => c.path),
-    plan ? [routes[1],routes[1]] : codex ? [...routes,...routes] : routes,
+    // Claude's free count is asked for only when the bytes alone do not fit into the job's money.
+    calls.map((c) => c.path).filter((path) => codex || path === routes[1]),
+    plan ? [routes[1],routes[1]] : codex ? [...routes,...routes] : [routes[1]],
   );
   assert.ok(admissionChecks > 0);
   if (plan) {

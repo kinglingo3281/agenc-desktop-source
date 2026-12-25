@@ -3,6 +3,7 @@ import {
   type ClaimSpend,
 } from "./connected/claimSpend.js";
 
+import { CLAIM_CALLS, CLAIM_TOKENS } from "./modelCall.js";
 import { modelNanodollars, remainingModelCents } from "./modelMoney.js";
 
 export function openCoreClaim(
@@ -12,8 +13,8 @@ export function openCoreClaim(
 ) {
   const usage = takeClaimReservation(claim, cents, "core", resume);
   const { meter } = usage;
-  const tokens = 1_000_000 - meter.tokens,
-    calls = 64 - meter.calls;
+  const tokens = CLAIM_TOKENS - meter.tokens,
+    calls = CLAIM_CALLS - meter.calls;
   const payCents = remainingModelCents(cents, meter.previousUsd);
   if (tokens < 1 || calls < 1 || payCents <= 0) {
     usage.close();
@@ -40,7 +41,7 @@ export function openCoreClaim(
     begin() {
       if (!remaining || unknown) throw new Error("The claim has no remaining allowance for another turn.");
       remaining = false;
-      meter.record(1_000_000, 64);
+      meter.record(CLAIM_TOKENS, CLAIM_CALLS);
       usage(null);
       latest = false;
       turnCalls.clear();

@@ -91,6 +91,7 @@ async function connection(app: App): Promise<void> {
       body: [
         ...(trouble === null ? [] : [{ text: trouble, tone: "alarm" as const }, ""]),
         now.own ? `Your own connection is in use: ${letters(now.host, 100)}` : "AgenC's connection is in use. It is free and shared by many people.",
+        `If it does not answer, the bot goes on through ${now.own ? "AgenC's" : "Solana's public"} connection until it does.`,
         "", "An own one from a provider such as Helius is quicker on busy days.",
       ],
       idleMs: PAGE_IDLE_MS,

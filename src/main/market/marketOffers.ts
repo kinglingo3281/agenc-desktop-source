@@ -80,6 +80,7 @@ import {
   type MarketNetwork,
   type MarketOfferAsk,
   type MarketOfferDecision,
+  type MarketOfferOutcome,
   type MarketOfferFunding,
 } from "../../shared/market.js";
 import { chatOfCallId } from "./chatCards.js";
@@ -522,6 +523,8 @@ function validQuote(value: unknown, agentId: string): EarnFundingQuote | null {
     for (const amount of [detail.usdcAccountRent, detail.setupFees, detail.registrationRent, detail.listingRent, detail.moderationRent])
       if (!isMoney(amount) || amount.mint != null || !/^[0-9]+$/.test(amount.lamports)) return null;
   }
+  for (const amount of [detail?.usdcFromMain, detail?.usdcShortfall])
+    if (amount !== undefined && (!tokenAmount(amount) || amount.units === "0" || !detail?.usdcDeposits)) return null;
   return quote as EarnFundingQuote;
 }
 
@@ -583,7 +586,7 @@ function exactFundingWords(quote: EarnFundingQuote): string {
     ". Refundable claim and submission rent " + exact(detail.refundableClaimRent) +
     ". Additional funds reserved for fees and jobs " + exact(detail.feeReserve) +
     ". Network reserve " + exact(quote.networkReserve) + ". Transfer fee " + exact(quote.transferFee) +
-    ". Agent receives " + exact(quote.fromMain) + ". Total from the main balance " + exact(quote.totalFromMain) + ".";
+    ". Agent receives " + exact(quote.fromMain) + (detail.usdcFromMain ? " and " + exact(detail.usdcFromMain) : "") + ". Total from the main balance " + exact(quote.totalFromMain) + ".";
 }
 
 function fundingWords(funding: MarketOfferFunding, agentName: string): string {
@@ -776,10 +779,17 @@ export class MarketOffers implements MarketOffersApi {
 
   notice(id: string) { return this.#outcomes.get(id); }
 
-  /** What became of a request that is no longer in the queue, for its card: its own words, or null when nothing is kept. */
-  outcomeOf(id: string): { ok: boolean; words: string } | null {
+  /**
+   * What became of a request that is no longer in the queue, for its card: its own words, or null when nothing is kept.
+   * A service no marketplace lists yet says what paid jobs wait for, when this app knows: the card said "Live" while a
+   * login too short for a job at max effort kept the service back for up to two hours (0.1.43, the owner's PC).
+   */
+  outcomeOf(id: string): MarketOfferOutcome | null {
     const kept = this.#outcomes.get(id);
-    return kept === undefined ? null : { ok: kept.ok, words: kept.body };
+    if (kept === undefined) return null;
+    if (kept.pendingOffer === undefined) return { ok: kept.ok, words: kept.body };
+    const why = kept.body.startsWith(NOT_LISTED) ? this.#deps.earningState?.().jobFailure : undefined;
+    return { ok: kept.ok, words: why === undefined ? kept.body : `${NOT_LISTED} ${why}`, pending: true };
   }
 
   awaitingPublication(): boolean {
@@ -1827,7 +1837,8 @@ export class MarketOffers implements MarketOffersApi {
     const params = offerParams(agentId, intent);
     if (params.offer === null) return NO_QUOTE;
     const read = await within(
-      this.#deps.call("earn.quote", params).catch((): MarketCallResult => ({ ok: false, error: { code: "INTERNAL", message: NO_QUOTE } })),
+      // Its card shows the USDC that a yes moves, or what is missing for it (`usdcSellerFigures`).
+      this.#deps.call("earn.quote", { ...params, usdc: true }).catch((): MarketCallResult => ({ ok: false, error: { code: "INTERNAL", message: NO_QUOTE } })),
       this.#deps.quoteMs ?? FUNDING_QUOTE_MS,
     );
     if (read === "late") return NO_QUOTE;

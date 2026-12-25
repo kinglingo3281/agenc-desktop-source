@@ -3,7 +3,7 @@ import type { EarnFundingQuote, Money } from "../../../../vendor/agenc-wallet/ty
 import type { SellerOfferInput } from "../../../../vendor/agenc-wallet/protocol.js";
 import type { SellerTerms, SellerProceeds } from "../../../../vendor/agenc-wallet/seller-terms.js";
 import { exactAmount, formatUsd } from "../../../../vendor/agenc-wallet/format.js";
-import { minimumPayText, receiptAmount, usdcSellerFigures } from "../../../../shared/market.js";
+import { minimumPayText, receiptAmount, usdcMissingNote, usdcSellerFigures } from "../../../../shared/market.js";
 import { marketCall, marketDollars, MarketError, setEarning } from "../../market.js";
 import { atPriceRate, capabilityWords } from "./sellerAmounts.js";
 import { centsOf, centsText, sellerLines } from "./chatCardWords.js";
@@ -138,6 +138,8 @@ export function FundingFigures({ quote }: { quote: EarnFundingQuote }) {
       ["Claim deposits at risk while working", details.claimDeposits],
       ...(details.usdcDeposits ? [["USDC needed for claim deposits", details.usdcDeposits] as const] : []),
       ...(details.usdcAvailable ? [["USDC with the agent", details.usdcAvailable] as const] : []),
+      ...(details.usdcFromMain ? [["USDC moved to the agent for claim deposits", details.usdcFromMain] as const] : []),
+      ...(details.usdcShortfall ? [["USDC missing in your main balance", details.usdcShortfall] as const] : []),
       ...(details.usdcAccountRent ? [["Rent held in the agent's USDC account", details.usdcAccountRent] as const] : []),
       ["Refundable claim and submission rent", details.refundableClaimRent],
       ["Registration rent retained on retirement", details.registrationRent],
@@ -164,15 +166,16 @@ export function FundingFigures({ quote }: { quote: EarnFundingQuote }) {
   // then every figure, exact, behind Details.
   const total = centsOf(quote.totalFromMain);
   const lines = sellerLines(quote);
-  const tokenSetup = usdcSellerFigures(quote);
+  const tokenSetup = usdcSellerFigures(quote), missing = usdcMissingNote(quote);
   const terms = quote.serviceAdmission !== undefined || quote.capacity !== undefined;
   return (
     <>
     {details?.usdcDeposits && <p>
       Claim deposits need {receiptAmount(details.usdcDeposits)}. The agent has {details.usdcAvailable ? receiptAmount(details.usdcAvailable) : "an unverified balance"}.
-      {details.usdcAvailable && BigInt(details.usdcAvailable.lamports) < BigInt(details.usdcDeposits.lamports) &&
+      {tokenSetup?.deposit ? "" : details.usdcAvailable && BigInt(details.usdcAvailable.lamports) < BigInt(details.usdcDeposits.lamports) &&
         " Add USDC to the agent before it takes jobs."} Keep a little SOL for fees and rent.
     </p>}
+    {missing !== null && <p className="market-warn market-seller-details">{missing}</p>}
     {terms && <dl className="market-costs market-seller-details">
       {quote.serviceAdmission && <>
         <div><dt>Serve hires for this listing</dt><dd>Verified hires. Open tasks follow your separate work choice.</dd></div>
@@ -189,6 +192,7 @@ export function FundingFigures({ quote }: { quote: EarnFundingQuote }) {
     </dl>}
     {tokenSetup ? (
       <dl className="market-costs" data-market-exact-amount="">
+        {tokenSetup.deposit && <div><dt>{tokenSetup.deposit.label}</dt><dd>{tokenSetup.deposit.amount}</dd></div>}
         {tokenSetup.lines.slice(2).map(row => <div key={row.label}><dt>{row.label}</dt><dd>{row.amount}</dd></div>)}
         {tokenSetup.accountRent && <div><dt>{tokenSetup.accountRent.label}</dt><dd>{tokenSetup.accountRent.amount}</dd></div>}
         <div className="strong"><dt>From your main balance</dt><dd>{tokenSetup.moves}</dd></div>
@@ -224,7 +228,8 @@ export function useSellerReview(agentId: string, run: (work: () => Promise<unkno
   const [message, setMessage] = useState("");
   const sending = useRef(false);
   async function read(action: SellerAction, completed?: () => void) {
-    const quote = await marketCall("earn.quote", { agentId, ...action });
+    // The card shows the USDC that the yes moves, or what is missing for it (FundingFigures).
+    const quote = await marketCall("earn.quote", { agentId, ...action, usdc: true });
     const price = "offer" in action ? action.offer.price : null;
     const tokenMismatch = price && ("mint" in price ?
       quote.offerPrice?.mint !== price.mint || quote.offerPrice.decimals !== price.decimals || quote.offerPrice.units !== price.units :
@@ -244,7 +249,8 @@ export function useSellerReview(agentId: string, run: (work: () => Promise<unkno
       sending.current = false;
     });
   };
-  function confirm() {
+  /** `again`: only the figures are read once more, as after money was added. */
+  function confirm(again = false) {
     if (!review || sending.current) return;
     sending.current = true;
     const { action, quote, completed } = review;
@@ -256,7 +262,7 @@ export function useSellerReview(agentId: string, run: (work: () => Promise<unkno
       };
       const changed = "The previous quote expired or changed. Review these figures before approving.";
       if (Date.now() >= quote.expiresAt) return refresh(changed);
-      if (quote.shortfall && quote.shortfall.lamports !== "0") return refresh("The figures have been updated.");
+      if (again || (quote.shortfall && quote.shortfall.lamports !== "0")) return refresh("The figures have been updated.");
       try {
         const fundingQuoteId = quote.quoteId;
         if ("offer" in action) {
@@ -348,10 +354,15 @@ export function SellerReviewCard({
           type="button"
           className="market-button market-button-primary"
           disabled={disabled}
-          onClick={flow.confirm}
+          onClick={() => flow.confirm()}
         >
           {short ? "Refresh quote" : "Approve and continue"}
         </button>
+        {!short && usdcMissingNote(quote) !== null && (
+          <button type="button" className="market-button" disabled={disabled} onClick={() => flow.confirm(true)}>
+            Refresh quote
+          </button>
+        )}
         <button type="button" className="market-button" disabled={disabled} onClick={flow.cancel}>
           Cancel
         </button>

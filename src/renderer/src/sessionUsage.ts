@@ -32,9 +32,9 @@ export interface LiveContextMeasurement {
   readonly cacheCreationInputTokens?: number;
 }
 
-/** Anthropic/Bedrock report cache reads/writes separately; other inputs include them. */
+/** Anthropic reports cache reads/writes separately; other inputs include them. */
 export function measuredContextTokens(measurement: LiveContextMeasurement): number {
-  const cacheIsAdditive = measurement.provider === "anthropic" || measurement.provider === "bedrock";
+  const cacheIsAdditive = measurement.provider === "anthropic";
   return measurement.totalTokens + (cacheIsAdditive
     ? (measurement.cachedInputTokens ?? 0) + (measurement.cacheCreationInputTokens ?? 0) : 0);
 }

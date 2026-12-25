@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it, vi, onTestFinished } from "vitest";
+import { coreModels } from "./helpers/core-model-list.js";
 
 import { PROVIDER_SECRET_ENV_NAMES } from "../src/main/providerEnvOverrides.js";
 import { resolveProviderModelDiscoveryTarget } from "../src/main/provider-model-discovery-policy.js";
@@ -135,7 +136,7 @@ describe("QwenCloud providers", () => {
       expect(catalogDefaultEffort("qwen4-max", provider)).toBe("high");
       expect(
         modelsForProvider(provider)
-          .filter((entry) => entry.model.startsWith("qwen") && !entry.model.startsWith("qwen3.8-") && !entry.model.startsWith("qwen4-max"))
+          .filter((entry) => /^qwen3(?:\.[0-7])?-/u.test(entry.model))
           .every(
             (entry) =>
               catalogEfforts(entry.model, provider)?.levels.length === 0,
@@ -189,7 +190,7 @@ describe("QwenCloud providers", () => {
       "qwen4-max-preview",
       "deepseek-v4-pro",
       "glm-5.2",
-    ]);
+    ].filter((model) => coreModels(QWEN_TOKEN_PLAN_PROVIDER_ID).includes(model)));
     expect(isQwenChatModelId("qwen3-coder-next")).toBe(true);
     expect(isQwenChatModelId("qwen3.8-max")).toBe(true);
     expect(isQwenChatModelId("qwen3.5-plus")).toBe(true);
@@ -202,15 +203,15 @@ describe("QwenCloud providers", () => {
     expect(isQwenChatModelId("kimi/kimi-k3")).toBe(false);
     expect(isQwenTokenPlanChatModelId("deepseek-v4-pro")).toBe(true);
     expect(isQwenTokenPlanChatModelId("qwen3.8-max")).toBe(true);
-    expect(isQwenTokenPlanChatModelId(" QWEN3.6-FLASH ")).toBe(true);
+    expect(isQwenTokenPlanChatModelId(" QWEN3.8-FLASH ")).toBe(true);
     expect(isQwenTokenPlanChatModelId("qwen3.7-flash")).toBe(false);
     expect(isQwenTokenPlanChatModelId("qwen4-max-preview")).toBe(true);
     expect(isQwenTokenPlanChatModelId("qwen3-coder-next")).toBe(false);
     expect(parseQwenChatModelListing(null, QWEN_PROVIDER_ID)).toEqual([]);
   });
 
-  it("takes the plan's 14 chat models from Core and drops Qwen4 Max Preview on its end date", () => {
-    expect(QWEN_TOKEN_PLAN_CHAT_MODEL_IDS).toHaveLength(14);
+  it("takes the plan's 18 chat models from Core and drops Qwen4 Max Preview on its end date", () => {
+    expect(QWEN_TOKEN_PLAN_CHAT_MODEL_IDS).toHaveLength(18);
     for (const model of ["qwen4-max-preview", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4-pro",
       "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.3", "glm-5.2"]) {
       expect(QWEN_TOKEN_PLAN_CHAT_MODEL_IDS).toContain(model);
@@ -222,7 +223,7 @@ describe("QwenCloud providers", () => {
       vi.setSystemTime(new Date("2026-11-25T00:00:00.000Z"));
       expect(modelsForProvider(QWEN_TOKEN_PLAN_PROVIDER_ID).some((entry) => entry.model === "qwen4-max-preview")).toBe(false);
       expect(isModelUnavailable("qwen4-max-preview", QWEN_TOKEN_PLAN_PROVIDER_ID)).toBe(true);
-      expect(modelsForProvider(QWEN_TOKEN_PLAN_PROVIDER_ID)).toHaveLength(13);
+      expect(modelsForProvider(QWEN_TOKEN_PLAN_PROVIDER_ID)).toHaveLength(17);
     } finally {
       vi.useRealTimers();
     }

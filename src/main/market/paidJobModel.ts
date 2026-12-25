@@ -26,6 +26,7 @@
 // which chat set up a service, so those two steps of the order are not here.
 
 import { DSH_HARNESS } from "../../shared/outsideAgents.js";
+import { effortWords, type PaidEffort } from "../../shared/paidModels.js";
 import { PROVIDER_AUTH_ENV } from "../../shared/providerAuth.js";
 import { PROVIDER_ENV_GROUPS } from "../providerEnvOverrides.js";
 import { hasKeyFor, providerName } from "./jobKeys.js";
@@ -47,27 +48,46 @@ export interface PaidJobModelInput {
    * stranger's paid job): API keys only.
    */
   readonly signIns?: boolean;
+  /** The address Core's config.toml gives a provider, when it gives one (`configuredEndpoints.ts`). */
+  readonly endpoint?: (provider: string) => string | null | undefined;
 }
 
 /**
  * Providers a stranger's paid job never runs on: their terms were not read
  * for serving other people's requests. GitHub Copilot (GITHUB_TOKEN), the
- * Z.AI Coding Plan and the Qwen Token Plan.
+ * Z.AI Coding Plan, the Qwen Token Plan, Venice AI and abliteration.ai.
  */
-export const NOT_FOR_PAID_JOBS: ReadonlySet<string> = new Set(["github", "zai-coding-plan", "qwen-token-plan"]);
+export const NOT_FOR_PAID_JOBS: ReadonlySet<string> = new Set(["github", "zai-coding-plan", "qwen-token-plan", "venice", "abliteration"]);
+
+/** The two of them that people also reach through another provider's address, such as the Custom endpoint. */
+const NOT_FOR_PAID_JOBS_HOSTS = ["venice.ai", "abliteration.ai"];
+
+/** True when one of a provider's addresses, in the environment or in config.toml, is one of those services. */
+function servedByThem(provider: string, input: PaidJobModelInput): boolean {
+  const names = PROVIDER_ENV_GROUPS.find((group) => group.provider === provider)?.baseUrls ?? [];
+  return [...names.map((name) => input.env[name]), input.endpoint?.(provider)].some((address) => {
+    if (typeof address !== "string" || !URL.canParse(address.trim())) return false;
+    const host = new URL(address.trim()).hostname.toLowerCase().replace(/\.$/, "");
+    return NOT_FOR_PAID_JOBS_HOSTS.some((name) => host === name || host.endsWith("." + name));
+  });
+}
+
+/** Whether a stranger's paid job may run on this provider as it is set up now. */
+const forPaidJobs = (provider: string, input: PaidJobModelInput): boolean =>
+  !NOT_FOR_PAID_JOBS.has(provider) && !servedByThem(provider, input);
 
 /** Grok's composer models run through the seller's Grok Build sign-in, not an API key. */
 const SIGN_IN_MODEL = /^(grok\/)?grok-composer/i;
 
 /** True when a session could reach this provider: an API key, or (own work only) a sign-in chosen for it. */
-function canReach(provider: string, env: Readonly<Record<string, string>>, signIns: boolean): boolean {
-  if (!signIns && NOT_FOR_PAID_JOBS.has(provider)) return false;
+function canReach(provider: string, input: PaidJobModelInput): boolean {
+  const { env, signIns } = input;
+  if (signIns !== true && !forPaidJobs(provider, input)) return false;
   if (hasKeyFor(provider, env)) return true;
-  if (!signIns) return false;
+  if (signIns !== true) return false;
   const auth = (PROVIDER_AUTH_ENV as Readonly<Record<string, string>>)[provider];
   return auth !== undefined && env[auth] === "oauth";
 }
-
 
 export function choosePaidJobModel(input: PaidJobModelInput): PaidJobModel | null {
   const signIns = input.signIns === true;
@@ -82,11 +102,11 @@ export function choosePaidJobModel(input: PaidJobModelInput): PaidJobModel | nul
     return !signIns && model !== null && SIGN_IN_MODEL.test(model);
   };
   const chosen = input.defaultProvider;
-  if (chosen !== null && PROVIDER_ID.test(chosen) && canReach(chosen, input.env, signIns) && !onSignIn(chosen, input.defaultModel)) {
+  if (chosen !== null && PROVIDER_ID.test(chosen) && canReach(chosen, input) && !onSignIn(chosen, input.defaultModel)) {
     return { provider: chosen, model: modelOf(chosen, input.defaultModel) };
   }
   for (const group of PROVIDER_ENV_GROUPS) {
-    if (!signIns && NOT_FOR_PAID_JOBS.has(group.provider)) continue;
+    if (!signIns && !forPaidJobs(group.provider, input)) continue;
     // Core's default model goes with its default provider when no model is named.
     if (onSignIn(group.provider, group.provider === chosen ? input.defaultModel : null)) continue;
     if (hasKeyFor(group.provider, input.env)) return { provider: group.provider, model: modelOf(group.provider, null) };
@@ -106,14 +126,14 @@ function shownModel(model: string): string {
 export const PAID_JOB_KEY_MISSING = `For paid jobs, add an API key for AgenC in Settings > Providers or use a connected agent’s own login. In Settings > Market, choose Claude Code, Codex, Grok Build, OpenCode, Hermes, Antigravity, Pi or ${DSH_HARNESS.label}.`;
 
 /** One plain sentence for Settings > Market and the seller's services. */
-export function paidJobModelLine(choice: PaidJobModel | null): string {
+export function paidJobModelLine(choice: PaidJobModel | null, effort?: PaidEffort | null): string {
   if (choice === null) {
     return PAID_JOB_KEY_MISSING;
   }
-  const name = providerName(choice.provider);
+  const name = providerName(choice.provider), how = effort ? `, ${effortWords(effort)}` : "";
   return choice.model === null
-    ? `Paid jobs run on your ${name} API key, with its default model.`
-    : `Paid jobs run on your ${name} API key, model ${shownModel(choice.model)}.`;
+    ? `Paid jobs run on your ${name} API key, with its default model${how}.`
+    : `Paid jobs run on your ${name} API key, model ${shownModel(choice.model)}${how}.`;
 }
 
 /**

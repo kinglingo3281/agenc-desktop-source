@@ -132,6 +132,12 @@ describe("settings search over the real settings", () => {
     }
   });
 
+  it("finds the agent, the model and the effort of paid jobs", () => {
+    expect(find("agent for paid jobs")[0]).toBe("market.paidAgent");
+    for (const query of ["opus", "sonnet", "model for paid jobs"]) expect(find(query)[0], query).toBe("market.paidModel");
+    for (const query of ["max effort", "effort for paid jobs"]) expect(find(query)[0], query).toBe("market.paidEffort");
+  });
+
   it("finds the person's name in Profile", () => {
     for (const query of ["your name", "name", "greeting", "welcome"]) expect(find(query)[0], query).toBe("profile.name");
     expect(find("profile name")[0]).toBe("profile.name");

@@ -12,7 +12,8 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { CODEX_PLAN_OUTPUT, CODEX_PRICE, codexPlanInputBound } from "../../../../../vendor/agenc-wallet/codex-allowance.js";
+import { callTicks, leastAnswer, reviewedModels, startingModels, type PaidModelChoice } from "../../../../../shared/paidModels.js";
+import { CLAIM_TOKENS, holdCall } from "../../modelCall.js";
 import { liteStreamReply, planRoute, streamReply } from "../../../../../../tests/fixtures/codex-room/provider.js";
 import { checkCodexPlan, codexCheckFailure, createCodexProxy, PLAN_PROBE_FAILED, upstreamReason } from "./responses.js";
 import { CODEX_ROOM_VERSION, GUEST_MODEL, LITE_HEADER, ROOM_INSTRUCTIONS, streamText, type PlanModel } from "./wire.js";
@@ -48,9 +49,10 @@ const shell = (command: string, extra: object = {}) =>
 const reasoning = (n: number) => ({ type: "reasoning", id: "rs_provider_" + n, summary: [], encrypted_content: "opaque-reasoning-" + n });
 const meta = (item: Record<string, unknown>) => item.internal_chat_message_metadata_passthrough as Record<string, unknown>;
 
+const chosen = (id: string, effort: PaidModelChoice["effort"] = "low"): PaidModelChoice => ({ model: reviewedModels.openai.find((row) => row.id === id)!, ...(effort && { effort }) });
 function lite(replies: (() => Response)[], cents = 23, model: PlanModel = "gpt-6-luna", limits: object = {}) {
   const send = vi.fn<typeof fetch>(async () => replies.shift()!());
-  const proxy = createCodexProxy("codex-plan", token, cents, signal, send, { model, ...limits });
+  const proxy = createCodexProxy("codex-plan", token, cents, signal, send, { model, choice: chosen(model), ...limits });
   const sent = (n: number) => ({ url: String(send.mock.calls[n]![0]), headers: send.mock.calls[n]![1]!.headers as Record<string, string>,
     raw: String(send.mock.calls[n]![1]!.body), body: JSON.parse(String(send.mock.calls[n]![1]!.body)) });
   return { proxy, send, sent };
@@ -58,8 +60,8 @@ function lite(replies: (() => Response)[], cents = 23, model: PlanModel = "gpt-6
 
 describe("a plan job on a Responses Lite model", () => {
   it("sends the request the public Codex 0.173.0 sends a Lite model, but for the room's tool, only on the official route", async () => {
-    for (const model of ["gpt-6-luna", "gpt-5.6-luna"] as const) {
-      const { proxy, sent } = lite([() => liteStreamReply([message("Welcome")], model)], 23, model);
+    for (const [model, effort] of [["gpt-6-luna", "low"], ["gpt-6-luna", "medium"], ["gpt-6.3-astra", "max"], ["gpt-6.2-sol", "xhigh"], ["gpt-6.1-terra", "high"]] as const) {
+      const { proxy, sent } = lite([() => liteStreamReply([message("Welcome")], model)], 1_000, model, { choice: chosen(model, effort) });
       expect((await proxy.request(roomRequest(firstTurn))).status).toBe(200);
       const { url, headers, raw, body } = sent(0);
       expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
@@ -79,7 +81,7 @@ describe("a plan job on a Responses Lite model", () => {
       // Codex's own fields, in its order, but its telemetry (client_metadata).
       expect(Object.keys(body)).toEqual(official.body_keys.filter((key: string) => key !== "client_metadata"));
       expect(body).toMatchObject({ model, stream: true, store: false, tool_choice: "auto", parallel_tool_calls: false,
-        reasoning: { effort: "low", context: "all_turns" }, include: ["reasoning.encrypted_content"], text: { verbosity: "low" },
+        reasoning: { effort, context: "all_turns" }, include: ["reasoning.encrypted_content"], text: { verbosity: "low" },
         prompt_cache_key: headers["session-id"] });
       expect(official.body).toMatchObject({ model: "gpt-6-luna", stream: true, store: false, tool_choice: "auto", parallel_tool_calls: false,
         reasoning: { effort: "medium", context: "all_turns" }, include: ["reasoning.encrypted_content"], text: { verbosity: "low" } });
@@ -209,41 +211,35 @@ describe("a plan job on a Responses Lite model", () => {
     }
   });
 
-  it("ends the job and keeps the call's whole reservation when the plan reports more than its answer ceiling", async () => {
-    const recordUsage = vi.fn(), record = vi.fn();
-    const usage = { input_tokens: 900, input_tokens_details: { cached_tokens: 0 }, output_tokens: CODEX_PLAN_OUTPUT + 1, total_tokens: 900 + CODEX_PLAN_OUTPUT + 1 };
-    const { proxy } = lite([() => liteStreamReply([message("Welcome")], "gpt-6-luna", "gpt-6-luna", usage)], 23, "gpt-6-luna",
-      { recordUsage, meter: { tokens: 0, calls: 0, record } });
-    expect((await proxy.request(roomRequest(firstTurn))).status).toBe(502);
-    expect(recordUsage).toHaveBeenLastCalledWith(null);
-    expect(record).toHaveBeenLastCalledWith(1_000_000, 1);
-    expect(proxy.problem()).toBe("ChatGPT reported 8193 output tokens, over the 8192 the call held");
+  it("ends the job and keeps its whole reservation when the plan, which takes no limit, used more than the job had left", async () => {
+    // One cent buys GPT-6 Luna 18,181 tokens of answer at most.
+    for (const [output_tokens, taken] of [[15_000, true], [20_000, false]] as const) {
+      const recordUsage = vi.fn(), record = vi.fn();
+      const usage = { input_tokens: 900, input_tokens_details: { cached_tokens: 0 }, output_tokens, total_tokens: 900 + output_tokens };
+      const { proxy } = lite([() => liteStreamReply([message("Welcome")], "gpt-6-luna", "gpt-6-luna", usage)], 1, "gpt-6-luna",
+        { recordUsage, meter: { tokens: 0, calls: 0, record } });
+      expect((await proxy.request(roomRequest(firstTurn))).status).toBe(taken ? 200 : 502);
+      if (taken) { expect(recordUsage).toHaveBeenLastCalledWith(proxy.costUsd()); continue; }
+      expect(recordUsage).toHaveBeenLastCalledWith(null);
+      expect(record).toHaveBeenLastCalledWith(CLAIM_TOKENS, 1);
+      expect(proxy.problem()).toBe("ChatGPT reported more use than the call held");
+    }
   });
 
   it("meters a call whose usage leaves the cached part out as all fresh input, as Codex reads it", async () => {
     const usage = { input_tokens: 900, output_tokens: 40, total_tokens: 940 };
     const { proxy } = lite([() => liteStreamReply([message("Welcome")], "gpt-6-luna", "gpt-6-luna", usage)]);
     expect((await proxy.request(roomRequest(firstTurn))).status).toBe(200);
-    expect(proxy.costUsd()).toBeCloseTo((900 * 0.75 + 40 * 4.5) / 1e6, 12);
-    for (const broken of [{ ...usage, total_tokens: 941 }, { ...usage, input_tokens_details: {} }, { ...usage, input_tokens_details: { cached_tokens: 901 } }]) {
+    expect(proxy.costUsd()).toBeCloseTo((900 * 0.1 + 40 * 0.5) * 1.1 / 1e6, 12);
+    for (const broken of [{ ...usage, total_tokens: 941 }, { ...usage, input_tokens_details: {} }, { ...usage, input_tokens_details: { cached_tokens: 901 } },
+      { ...usage, input_tokens_details: { cached_tokens: 500, cache_write_tokens: 401 } }]) {
       const refused = lite([() => liteStreamReply([message("Welcome")], "gpt-6-luna", "gpt-6-luna", broken)]);
       expect((await refused.proxy.request(roomRequest(firstTurn))).status, JSON.stringify(broken)).toBe(502);
       expect(refused.proxy.problem()).toBe("ChatGPT reported use the room cannot account for");
     }
   });
 
-  it("holds the first request to the envelope the wallet priced", async () => {
-    const { proxy, send } = lite([() => liteStreamReply([message("Welcome")])], 23, "gpt-6-luna", { firstPrompt: "Write a welcome file." });
-    const padded = [instructionsItem, { ...jobItem, content: [{ type: "input_text", text: "Write a welcome file." + " ".repeat(4096) }] }];
-    expect((await proxy.request(roomRequest(padded))).status).toBe(502);
-    expect(send).not.toHaveBeenCalled();
-    expect(proxy.problem()).toBe("the job's first request was larger than its allowance holds");
-    const fits = lite([() => liteStreamReply([message("Welcome")])], 23, "gpt-6-luna", { firstPrompt: "Write a welcome file." });
-    expect((await fits.proxy.request(roomRequest(firstTurn))).status).toBe(200);
-  });
-
-  // A $0.50 job's first round, after the revision and correction holds, is 23 cents.
-  it("runs a 50-cent job's tool and final turns within its first round, each call priced from what it sends", async () => {
+  it("runs a job's tool and final turns, each call held by the bytes that it sends and the least answer of its effort", async () => {
     const replies = [
       () => liteStreamReply([reasoning(1), shell("mkdir -p /work/outbox")]),
       () => liteStreamReply([shell("echo welcome > /work/outbox/answer.txt", { id: "fc_provider_call_2", call_id: "call_room_2" })]),
@@ -258,13 +254,35 @@ describe("a plan job on a Responses Lite model", () => {
     expect((await proxy.request(roomRequest([...firstTurn, ...call(1, "mkdir -p /work/outbox"),
       ...call(2, "echo welcome > /work/outbox/answer.txt")]))).status).toBe(200);
     expect(proxy.finished()).toBe(true);
-    expect(proxy.costUsd()).toBeCloseTo(3 * (900 * 0.75 + 40 * 4.5) / 1e6, 12);
-    // What the first call held: its request's bound and the route's margin, and the plan's answer ceiling.
+    expect(proxy.costUsd()).toBeCloseTo(3 * (900 * 0.1 + 40 * 0.5) * 1.1 / 1e6, 12);
+    expect(proxy.problem()).toBeNull();
+    // What the first call needs: its request's bytes, 2,048 tokens for the route's own words, and 8,192 for the answer.
     const priced = { ...sent(0).body };
     for (const field of ["stream", "store", "prompt_cache_key"]) delete priced[field];
-    const units = codexPlanInputBound(Buffer.byteLength(JSON.stringify(priced))) * CODEX_PRICE.input + CODEX_PLAN_OUTPUT * CODEX_PRICE.output;
-    expect(units / CODEX_PRICE.cent).toBeLessThan(4.1);
-    expect(proxy.problem()).toBeNull();
+    const bytes = Buffer.byteLength(JSON.stringify(priced)), choice = chosen("gpt-6-luna");
+    const least = callTicks("codex-plan", choice.model, bytes + 2_048, leastAnswer(choice));
+    expect(holdCall("codex-plan", choice, bytes, least)).toMatchObject({ output: 8_192, ticks: least });
+    expect(holdCall("codex-plan", choice, bytes, least - 1)).toBeNull();
+    // The strongest model at max effort needs 65,536 tokens of answer: 2.88 dollars and a tenth more.
+    const dear = lite([() => liteStreamReply([message("Welcome")], "gpt-6.3-astra")], 288, "gpt-6.3-astra", { choice: chosen("gpt-6.3-astra", "max") });
+    expect((await dear.proxy.request(roomRequest(firstTurn))).status).toBe(502);
+    expect(dear.proxy.problem()).toBe("the next model call does not fit the job's allowance");
+    expect(dear.send).not.toHaveBeenCalled();
+  });
+
+  it.each([[10_000, "max"], [44_000, "xhigh"]] as const)("after an answer of %i tokens a job at max effort goes on at %s", async (output_tokens, effort) => {
+    // The first answer needs room for 65,536 tokens, 2.88 of the 3.30 dollars, a later one for half of that.
+    const thought = { input_tokens: 900, input_tokens_details: { cached_tokens: 0 }, output_tokens, output_tokens_details: { reasoning_tokens: output_tokens - 100 }, total_tokens: 900 + output_tokens };
+    const model = "gpt-6.3-astra", lines: string[] = [];
+    const { proxy, sent } = lite([() => liteStreamReply([reasoning(1), shell("ls")], model, model, thought), () => liteStreamReply([message("Done.")], model)], 330, model,
+      { choice: chosen(model, "max"), log: (line: string) => lines.push(line) });
+    expect((await proxy.request(roomRequest(firstTurn))).status).toBe(200);
+    expect((await proxy.request(roomRequest([...firstTurn,
+      { type: "function_call", id: "item_1_0", name: "room_shell", arguments: JSON.stringify({ command: "ls" }), call_id: "call_room_1" },
+      { type: "function_call_output", call_id: "call_room_1", output: "" }]))).status).toBe(200);
+    expect(proxy.finished()).toBe(true);
+    expect([0, 1].map(n => sent(n).body.reasoning)).toEqual([{ effort: "max", context: "all_turns" }, { effort, context: "all_turns" }]);
+    expect(lines).toEqual(effort === "max" ? [] : ["the job's money no longer holds an answer at max effort, so it goes on at extra high effort"]);
   });
 
   it("keeps the API key's job on the standard request", async () => {
@@ -272,10 +290,10 @@ describe("a plan job on a Responses Lite model", () => {
       String(url).endsWith("/input_tokens") ? Response.json({ input_tokens: 30 }) : streamReply([message("Welcome")]));
     const proxy = createCodexProxy("codex-api", "stand-in-api-key-0123456789", 100, signal, send, { model: "gpt-6-luna" });
     expect((await proxy.request(roomRequest(firstTurn))).status).toBe(200);
-    const body = JSON.parse(String(send.mock.calls[1]![1]!.body));
+    const body = JSON.parse(String(send.mock.calls[0]![1]!.body));
     expect(body.tools).toEqual([{ type: "function", name: "room_shell", description: roomTool.description, parameters: roomTool.parameters }]);
     expect(body.input.some((item: Record<string, unknown>) => item.type === "additional_tools" || item.id || item.internal_chat_message_metadata_passthrough)).toBe(false);
-    for (const header of [LITE_HEADER, "x-codex-routing-hint", "session-id"]) expect(send.mock.calls[1]![1]!.headers).not.toHaveProperty(header);
+    for (const header of [LITE_HEADER, "x-codex-routing-hint", "session-id"]) expect(send.mock.calls[0]![1]!.headers).not.toHaveProperty(header);
   });
 });
 
@@ -333,10 +351,8 @@ describe("the room's check before a claim", () => {
     expect(Object.keys(body)).toEqual(official.body_keys.filter((key: string) => key !== "client_metadata"));
     expect(body.input.map((item: { type: string; role?: string }) => item.type === "message" ? item.role : item.type)).toEqual(["additional_tools", "developer", "user"]);
     expect(body.input[2].content).toEqual([{ type: "input_text", text: "Reply with the single word: ready" }]);
-    // Its cost: about 1.5 KB in and a one-word answer. Held as a job's call is, it could not pass 4 cents.
-    const bytes = Buffer.byteLength(String(init!.body));
-    expect(bytes).toBeLessThan(1600);
-    expect((codexPlanInputBound(bytes) * CODEX_PRICE.input + CODEX_PLAN_OUTPUT * CODEX_PRICE.output) / CODEX_PRICE.cent).toBeLessThan(4);
+    // Its cost: about 1.5 KB in and a one-word answer.
+    expect(Buffer.byteLength(String(init!.body))).toBeLessThan(1600);
   });
 
   it.each([

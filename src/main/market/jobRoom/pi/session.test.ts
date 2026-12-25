@@ -115,6 +115,17 @@ describe("Pi paid RPC", () => {
     s.receive({ type: "tool_execution_end", toolCallId: id, toolName: "room_bash", isError: false });
     expect(s.canInfer()).toBe(true);
   });
+  it("goes on after a command that ended with an error", () => {
+    const s = start(vi.fn(() => true));
+    s.receive(ack);
+    s.receive({ type: "tool_execution_start", toolName: "room_bash", toolCallId: id, args: { command: "grep x /work/brief.md" } });
+    s.receive({ type: "extension_ui_request", id: "ask", method: "confirm", title: "Run this job room command", message: JSON.stringify({ toolCallId: id, command: "grep x /work/brief.md" }) });
+    const end = { type: "tool_execution_end", toolName: "room_bash", toolCallId: id };
+    expect(s.receive({ ...end, isError: true }).stop).toBeUndefined();
+    expect(s.canInfer()).toBe(true);
+    // An end that says nothing about it is no end that Pi sends.
+    expect(s.receive(end).stop).toBe(true);
+  });
   it("declines a native tool without a matching model ticket", () => {
     const s = start(vi.fn(() => false));
     s.receive(ack);

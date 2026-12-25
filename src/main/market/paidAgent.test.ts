@@ -4,9 +4,10 @@ import { readdirSync, mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { keepProviderAdmission, tokenTag, bindPaidClaim, PAID_AGENT_FILE, paidAgentStore, markPaidAgentRefused } from "./paidAgent.js";
+import { keepProviderAdmission, tokenTag, bindPaidClaim, PAID_AGENT_FILE, paidAgentStore, paidLoginCurrent, markPaidAgentRefused } from "./paidAgent.js";
 import { serveJobKeys } from "./jobKeys.js";
-import { readJobKeys } from "./jobRoom/jobKeysClient.js";
+import { leasePaidLogin, readJobKeys } from "./jobRoom/jobKeysClient.js";
+import { AROUND_JOB_MS, LONGEST_JOB_MS } from "./paidModelChoice.js";
 import { paidLoginSelection } from "./hostLogin/selection.js";
 import { verifyRoomProvider } from "./verifyRoomProvider.js";
 import { LoginRefused, RenewalNotRun, type HostLoginCredential } from "./hostLogin/types.js";
@@ -428,6 +429,34 @@ it.each(["claude-code", undefined])("requires a fresh selection for a Claude slo
   expect((await store.doorLogin())?.token).toBe(first.access);
 });
 
+it("lets a two-hour job go on when Claude Code renews its login beside it and another check takes the new one", async () => {
+  const {folder} = setup();
+  const first = {subject:claudeAccountId, access:"fake-login-of-the-job", expires:Date.now() + LONGEST_JOB_MS + AROUND_JOB_MS + 60_000};
+  const stand = standInLogin(first), store = paidAgentStore(folder, plainSealer, {claude:stand.claude});
+  await store.saveHost("claude-code", first);
+  const door = await serveJobKeys({ readLaunch: async () => roomLaunch("claude-code"), folder, roomAgent: store.doorLogin, lease: store.lease, sessionEnv: () => ({}) });
+  try {
+    // The check before the claim asks for more than the job's two hours, then the job starts.
+    expect((await readJobKeys(join(folder, "readiness"), undefined, false, LONGEST_JOB_MS + AROUND_JOB_MS, true))?.roomAgent).toMatchObject({ready:true});
+    keepProviderAdmission(folder, store.roomLogin()!.version!, first.access);
+    const {version, token} = (await readJobKeys(join(folder, "agent_1"), undefined, false, LONGEST_JOB_MS))!.roomAgent!;
+    expect(token).toBe(first.access);
+    bindPaidClaim(folder, token!, join(folder, "0"));
+    const lease = await leasePaidLogin(folder, version!), current = () => lease.current() && paidLoginCurrent(folder, version!, undefined, token!);
+    expect(current()).toBe(true);
+    const next = {...first, access:"fake-login-that-claude-code-wrote", expires:Date.now() + 8 * 3_600_000};
+    stand.set(next);
+    expect((await readJobKeys(join(folder, "readiness"), undefined, false, LONGEST_JOB_MS + AROUND_JOB_MS, true))?.roomAgent).toMatchObject({ready:true, version});
+    expect(store.roomLogin()).toMatchObject({version, token:next.access});
+    expect(current()).toBe(true);
+    // The provider ends the job's login after all: only that one is refused, and the job stops.
+    markPaidAgentRefused(folder, version!, token!, join(folder, "0"));
+    expect(current()).toBe(false);
+    expect(store.roomLogin()).toMatchObject({version, token:next.access});
+    lease.close();
+  } finally { await door.close(); }
+});
+
 describe("Claude credential rotation before paid work", () => {
   async function selectedClaude() {
     const {folder} = setup();
@@ -584,6 +613,22 @@ it("renews an Antigravity business grant only through the official login and kee
   await second.save("antigravity-business", grant("fake-expiring-business-access", Date.now()+5_000));
   await expect(second.freshLogin(60_000)).rejects.toThrow("could not renew");
   expect(second.roomLogin()?.token ?? null).toBeNull();
+});
+
+it("waits for Google's next login while Antigravity hands back one that ends before the job can", async () => {
+  const {folder} = setup();
+  const access = "fake-first-business-access", ends = Date.now() + 10 * 60_000;
+  const agy = {id:"agy" as const, current: async () => null, renew: vi.fn(async () => ({subject:"seller", access, expires:ends}))};
+  const store = paidAgentStore(folder,plainSealer,{agy});
+  await store.save("antigravity-business", "vertex." + Buffer.from(JSON.stringify({project:"test-project", access, expires:ends, subject:"seller"})).toString("base64url"));
+  const version = store.roomLogin()!.version;
+  expect(await store.doorLogin(16 * 60_000, true)).toEqual({id:"antigravity-business", version, token:null, reason:{code:"wait", agent:"antigravity-business", at:ends}});
+  expect(store.loginProblem()).toMatch(/^Paid jobs wait for Antigravity to renew its login at about \d+:\d\d [AP]M\.$/);
+  // Nothing is wrong with it. A job that ends sooner has it, and the next one needs no new choice.
+  expect((await store.doorLogin(5 * 60_000))?.token).toBeTruthy();
+  agy.renew.mockResolvedValue({subject:"seller", access:"fake-next-business-access", expires:Date.now()+3600_000});
+  expect(await store.doorLogin(16 * 60_000, true)).toMatchObject({version, ready:true});
+  expect(store.loginProblem()).toBeNull();
 });
 
 it("signing in again with the same ChatGPT account clears an earlier refusal", async () => {

@@ -99,6 +99,7 @@ export function roomAcpSession(
       return cancelled;
     // Deliver the final response after the command. Earlier narration is already visible to the CLI.
     answer = "";
+    bytes = 0;
     commands++;
     return { outcome: { outcome: "selected", optionId: permits[0].optionId } };
   }
@@ -139,6 +140,7 @@ export function roomAcpSession(
             if (vote.behavior !== "allow" || !takeCommand(update.toolCallId, input.command, vote.updatedInput.timeout))
               return invalid();
             answer = "";
+            bytes = 0;
             commands++;
           }
           if (update.sessionUpdate === "agent_message_chunk") {

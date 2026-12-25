@@ -33,7 +33,7 @@ export const DELEGATE_TOOL_INSTRUCTIONS =
 
 /** What a Core chat's instructions keep about delegation; the rest is in market_delegate's description, which loads with it. */
 export const DELEGATE_TOOL_POINTER =
-  "market_delegate hands a piece of work to another agent (agenc, or one of the person's own agents such as claude-code) as a Market job with a price cap.";
+  "market_delegate: hand work to another agent such as claude-code, with a price cap.";
 
 // A retired agent (Gemini CLI) is not offered for new work.
 const AGENTS = ["agenc", ...OUTSIDE_AGENT_IDS.filter(id => !isRetiredAgent(id))] as [DelegateAgent, ...DelegateAgent[]];

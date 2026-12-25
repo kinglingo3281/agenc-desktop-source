@@ -34,12 +34,11 @@ export const ZAI_CHAT_MODELS: readonly ZaiChatModel[] = Object.values(REVIEWED_M
   .map(entry => ({ ...entry, tools: true as const }));
 
 /**
- * GLM-5.3 and GLM-5.3-Flash are both documented Coding Plan models. Keep the
- * catalog closed to that verified family even if discovery returns unrelated
- * account models.
+ * The models of the Coding Plan as Core has them. Keep the catalog closed to
+ * those even if discovery returns unrelated account models.
  */
 export const ZAI_CODING_PLAN_CHAT_MODELS: readonly ZaiChatModel[] =
-  Object.freeze(ZAI_CHAT_MODELS.filter(entry => entry.model === "glm-5.3" || entry.model === "glm-5.3-flash"));
+  Object.freeze(Object.values(REVIEWED_MODEL_METADATA["zai-coding-plan"]).map(entry => ({ ...entry, tools: true as const })));
 
 /** Dedicated media endpoints must never be admitted as chat sessions. */
 export function isZaiChatModelId(id: string): boolean {

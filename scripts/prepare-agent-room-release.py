@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1] / "packaging"
 TAG = "agent-rooms-v1"
 # A rebuilt image goes out under a new tag: a published release's files are never replaced, since every Desktop that
 # pins them downloads them by name. 0.1.23 rebuilt Codex's room with Codex 0.173.0.
-TAGS = {"codex": "agent-rooms-v2", "dsh": "agent-rooms-v3"}
+TAGS = {"codex": "agent-rooms-v2", "dsh": "agent-rooms-v3", "claude-code": "agent-rooms-v4"}
 BLOCK = 1024 * 1024
 HEADER = 4096
 AGENTS = {

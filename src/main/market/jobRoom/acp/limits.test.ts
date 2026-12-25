@@ -5,11 +5,10 @@ import { tmpdir } from "node:os";
 import { roomClaim } from "../../../../../tests/fixtures/room-agent/claim.js";
 import { takeClaimReservation } from "../connected/claimSpend.js";
 import { expect, it, vi } from "vitest";
+import { startingModels } from "../../../../shared/paidModels.js";
+import { CLAIM_CALLS, CLAIM_TOKENS, holdCall } from "../modelCall.js";
 import { acpProxy } from "./proxy.js";
 import { acpProfiles, chatPath, gatewayHost, geminiPath } from "./profiles.js";
-
-// This stand-in enforces a smaller input limit than the public Google model.
-vi.mock("./googleLimits.js", () => ({googleLimits:{input:32768,output:65536}, CALL_TOKEN_CEILING:1_000_000, googleInputCap:32768, googleCallTokens:32768+65536}));
 
 const key = "fake-acp-only-for-priced-requests";
 const session = new AbortController().signal;
@@ -18,7 +17,7 @@ const chat = {
   host: gatewayHost,
   authorization: "Bearer room-placeholder",
   path: chatPath,
-  body: { model: acpProfiles.grok.model, messages: [{ role: "user", content: "Hello" }] },
+  body: { model: acpProfiles.grok.guest, messages: [{ role: "user", content: "Hello" }] },
 };
 const google = {
   method: "POST",
@@ -29,6 +28,7 @@ const google = {
 };
 const response = (usage: unknown, text = "Welcome") =>
   Response.json({
+    model: "grok-4.7",
     choices: [{ finish_reason: "stop", message: { role: "assistant", content: text } }],
     usage,
   });
@@ -58,14 +58,26 @@ it("keeps remaining money and both counters across retries", async () => {
   const send = vi.fn(async () => response(used));
   const run = (tokens: number, calls: number, cents: number) =>
     acpProxy("grok", key, cents, session, send, { meter: { tokens, calls, record: vi.fn() } }).request(chat);
-  expect((await run(0, 64, 700)).status).toBe(403);
-  expect((await run(500001, 0, 700)).status).toBe(502);
-  expect((await run(0, 0, 599)).status).toBe(502);
+  expect((await run(0, CLAIM_CALLS, 700)).status).toBe(403);
+  expect((await run(CLAIM_TOKENS, 0, 700)).status).toBe(403);
+  // The least answer at high effort is 16,384 tokens, 9.8 cents, and the request itself weighs less than half a cent.
+  expect((await run(0, 0, 9)).status).toBe(502);
   expect(send).not.toHaveBeenCalled();
-  const proxy = acpProxy("grok", key, 600, session, send);
+  // More tokens and calls than the old fixed limits held, and the job goes on.
+  expect((await run(5_000_000, 500, 11)).status).toBe(200);
+  send.mockClear();
+  const efforts: unknown[] = [];
+  const dear = vi.fn<typeof fetch>(async (_url, init) => {
+    efforts.push(JSON.parse(String(init!.body)).reasoning_effort);
+    return response({ ...used, cost_in_usd_ticks: 200_000_000 });
+  });
+  const proxy = acpProxy("grok", key, 11, session, dear);
   expect((await proxy.request(chat)).status).toBe(200);
-  expect((await proxy.request(chat)).status).toBe(502);
-  expect(send).toHaveBeenCalledTimes(1);
+  expect(proxy.costUsd()).toBe(0.02);
+  // The least answer at low effort is 8,192 tokens, 4.9 cents: enough for two more calls.
+  for (const status of [200, 200, 502]) expect((await proxy.request(chat)).status).toBe(status);
+  expect(proxy.problem()).toBe("the next model call does not fit the job's allowance");
+  expect(efforts).toEqual(["high", "low", "low"]);
 });
 it("keeps unknown use reserved and blocks another call", async () => {
   const record = vi.fn(),
@@ -79,7 +91,7 @@ it("keeps unknown use reserved and blocks another call", async () => {
   expect(money.mock.calls).toEqual([[null]]);
   expect(record.mock.calls).toEqual([
     [4, 3],
-    [1000000, 3],
+    [CLAIM_TOKENS, 3],
   ]);
   expect((await proxy.request(chat)).status).toBe(403);
   expect(send).toHaveBeenCalledTimes(1);
@@ -127,6 +139,7 @@ it("counts Gemini thinking, rebuilds the request, and refuses tool surcharges", 
     String(url).endsWith(":countTokens")
       ? Response.json({ totalTokens: 140 })
       : Response.json({
+          modelVersion: "gemini-3.8-flash",
           candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Welcome" }] } }],
           usageMetadata: {
             promptTokenCount: 135,
@@ -142,12 +155,14 @@ it("counts Gemini thinking, rebuilds the request, and refuses tool surcharges", 
   ).toBe(403);
   expect((await proxy.request(google)).status).toBe(200);
   expect(send.mock.calls.map(([url]) => url)).toEqual([
-    acpProfiles.antigravity.url,
+    acpProfiles.antigravity.url + "gemini-3.8-flash:streamGenerateContent?alt=sse",
   ]);
   const post = send.mock.calls[0]![1]!;
   expect(post.headers).toMatchObject({ "x-goog-api-key": key });
+  const weight = Buffer.byteLength(JSON.stringify({ contents: google.body.contents, generationConfig: { candidateCount: 1, thinkingConfig: { thinkingLevel: "medium" } } }));
   expect(JSON.parse(String(post.body))).toMatchObject({
-    generationConfig: { candidateCount: 1, maxOutputTokens: 8192 },
+    // 75 cents pay for the model's longest answer.
+    generationConfig: { candidateCount: 1, thinkingConfig: { thinkingLevel: "medium" }, maxOutputTokens: holdCall("antigravity", startingModels.antigravity, weight, 7_500_000_000)!.output },
   });
   expect(proxy.costUsd()).toBe((135 * 15000 + 23 * 75000) / 10000000000);
   expect(proxy.matchesAnswer("Welcome")).toBe(true);
@@ -164,36 +179,41 @@ it("refuses an unavailable Google grant and a provider-rejected login", async ()
 });
 
 it("keeps Gemini signatures on the host when the same command occurs twice", async () => {
-  const { geminiCommands } = await import("./geminiCommand.js");
-  const { geminiInput } = await import("./gemini.js");
-  const commands = geminiCommands();
-  const issue = (id: string) =>
-    commands.propose(
-      {
-        thoughtSignature: "fake-private-provider-signature-" + id,
-        functionCall: { id, name: "run_command", args: { CommandLine: "pwd" } },
-      },
-      (cmd) => cmd,
-    );
-  const first = issue("first"),
-    second = issue("second");
-  expect(first.ticket.command).not.toBe(second.ticket.command);
-  expect(JSON.stringify(first.part)).not.toContain("private-provider");
-  const parts = [first, second].flatMap(({ part }) => [
-    { role: "model", parts: [part] },
-    { role: "model", parts: [{ functionResponse: { name: "run_command", response: { output: "/work" } } }] },
+  const signed = (id: string) => ({ thoughtSignature: "fake-private-provider-signature-" + id, functionCall: { id, name: "run_command", args: { CommandLine: "pwd" } } });
+  const answers = [[signed("first")], [{ text: "Once more." }, signed("second")], [{ text: "Done." }]];
+  const bodies: { contents: { role: string; parts: Record<string, unknown>[] }[] }[] = [];
+  const send = vi.fn<typeof fetch>(async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ modelVersion: "gemini-3.8-flash", candidates: [{ finishReason: "STOP", content: { role: "model", parts: answers[bodies.length - 1] } }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 } });
+  });
+  const proxy = acpProxy("antigravity", key, 750, session, send);
+  const contents: unknown[] = [...google.body.contents];
+  const tools = [{ functionDeclarations: [{ name: "run_command" }] }];
+  const commands = [];
+  for (let i = 0; i < 2; i++) {
+    const reply = await proxy.request({ ...google, body: { contents, tools } });
+    expect(reply.status).toBe(200);
+    expect(reply.body).not.toContain("private-provider");
+    const content = JSON.parse(reply.body).candidates[0].content;
+    const part = content.parts.at(-1);
+    commands.push(part.functionCall.args.CommandLine);
+    expect(proxy.takeCommand("0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", commands[i], 1000)).toBe(true);
+    // The CLI's history has only the command and what it printed, both as the model's.
+    contents.push({ role: "model", parts: [{ functionCall: part.functionCall }] }, { role: "model", parts: [{ functionResponse: { name: "run_command", response: { output: "/work" } } }] });
+  }
+  expect(commands[0]).not.toBe(commands[1]);
+  expect((await proxy.request({ ...google, body: { contents, tools } })).status).toBe(200);
+  expect(bodies[2]!.contents).toEqual([
+    { role: "user", parts: [{ text: "A greeting" }] },
+    { role: "model", parts: answers[0] },
+    { role: "user", parts: [{ functionResponse: { id: "first", name: "run_command", response: { output: '{"output":"/work"}' } } }] },
+    { role: "model", parts: answers[1] },
+    { role: "user", parts: [{ functionResponse: { id: "second", name: "run_command", response: { output: '{"output":"/work"}' } } }] },
   ]);
-  const data = geminiInput({ contents: parts }, commands);
-  expect(data.contents[0]!.parts[0]).toMatchObject({
-    thoughtSignature: "fake-private-provider-signature-first",
-  });
-  expect(data.contents[1]).toMatchObject({
-    role: "user",
-    parts: [{ functionResponse: { id: "first", name: "run_command" } }],
-  });
-  expect(data.contents[2]!.parts[0]).toMatchObject({
-    thoughtSignature: "fake-private-provider-signature-second",
-  });
+  // A command that this host never gave out is no history.
+  const made = { functionCall: { name: "run_command", args: { CommandLine: "pwd" } } };
+  expect((await acpProxy("antigravity", key, 750, session, send).request({ ...google, body: { contents: [{ role: "model", parts: [made] }] } })).status).toBe(403);
 });
 
 it("carries unknown usage from one wallet round into the next", async () => {
@@ -217,7 +237,7 @@ it("carries unknown usage from one wallet round into the next", async () => {
     const next = reserve(),
       send = vi.fn();
     try {
-      expect(next.meter).toMatchObject({ calls: 1, tokens: 1000000 });
+      expect(next.meter).toMatchObject({ calls: 1, tokens: CLAIM_TOKENS });
       expect(
         (
           await acpProxy("grok", key, 750, session, send, { meter: next.meter, recordUsage: next }).request(

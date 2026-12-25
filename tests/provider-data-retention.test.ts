@@ -37,6 +37,22 @@ describe("provider zero data retention facts", () => {
     expect(providerDataRetention("deepseek")?.kind).toBe("none");
     expect(providerDataRetention("ollama")?.kind).toBe("local");
   });
+
+  it("states Core's retention facts for Venice and abliteration.ai (llm/registry/provider-retention.ts)", () => {
+    // Core: venice is per-model, abliteration keeps nothing.
+    expect(providerDataRetention("venice")).toEqual({
+      kind: "model",
+      note: "Venice keeps nothing for its private models. Anonymized models run on third-party hosts.",
+      url: "https://docs.venice.ai/overview/privacy",
+    });
+    expect(providerDataRetention("abliteration")).toEqual({
+      kind: "always",
+      note: "abliteration.ai processes prompts in memory and never stores them.",
+      url: "https://abliteration.ai/data-handling",
+    });
+    expect(zeroDataRetentionConfigKey("venice")).toBeNull();
+    expect(zeroDataRetentionConfigKey("abliteration")).toBeNull();
+  });
 });
 
 describe("provider zero data retention row", () => {
@@ -55,6 +71,9 @@ describe("provider zero data retention row", () => {
     expect(retentionStateText({ kind: "always" })).toBe("always on");
     expect(retentionStateText({ kind: "account" })).toBe("set on the provider's console");
     expect(retentionStateText({ kind: "none" })).toBe("not offered");
+    expect(retentionStateText({ kind: "model" })).toBe("depends on the model");
     expect(retentionSwitchLabel("DeepSeek", { kind: "none" })).toContain("not offered");
+    expect(retentionSwitchLabel("Venice AI", { kind: "model" })).toBe(
+      "Zero data retention for Venice AI: depends on the model, the provider keeps nothing for some models only");
   });
 });

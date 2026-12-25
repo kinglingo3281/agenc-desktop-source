@@ -99,7 +99,7 @@ export function ModelEffortPill({
   modelLabel,
   modelValue,
   providerId,
-  modelOptions,
+  modelOptions: offered,
   effortValue,
   speedValue = null,
   onPickModel,
@@ -123,7 +123,16 @@ export function ModelEffortPill({
    * so the level lookup must be scoped.
    */
   readonly providerId?: string | undefined;
-  readonly modelOptions: readonly { readonly value: string; readonly label: string }[];
+  /**
+   * `note` is a row's tags, drawn under its name; `blocked` is why the row
+   * cannot be picked: the row stays listed with its tags and the reason.
+   */
+  readonly modelOptions: readonly {
+    readonly value: string;
+    readonly label: string;
+    readonly note?: string;
+    readonly blocked?: string;
+  }[];
   readonly effortValue: string | null;
   /** The stored `service_tier`; null or anything but "priority" is Standard. */
   readonly speedValue?: string | null;
@@ -181,6 +190,10 @@ export function ModelEffortPill({
     shortModelName(
       catalogLabel(value, providerId ?? null) ?? fallback ?? value,
     );
+
+  // The chat's own model always stands in its list, also when it is not one of the few offered there.
+  const modelOptions = offered.length > 0 && modelValue && !offered.some((option) => option.value === modelValue)
+    ? [...offered, { value: modelValue, label: modelLabel }] : offered;
 
   const pillName =
     modelValue !== null && modelValue.length > 0
@@ -336,16 +349,29 @@ export function ModelEffortPill({
               type="button"
               role="menuitemradio"
               aria-checked={option.value === modelValue}
-              className="mep-sub-item"
+              className={option.blocked === undefined ? "mep-sub-item" : "mep-sub-item blocked"}
+              {...(option.blocked !== undefined ? { disabled: true, title: option.blocked } : {})}
               onClick={() => {
+                if (option.blocked !== undefined) return;
                 if (!parity) close();
                 if (option.value !== modelValue) onPickModel(option.value);
                 if (!parity) onModelSelected?.();
               }}
             >
-              <span className="mep-sub-title">
-                {parity ? option.label : displayName(option.value, option.label)}
-              </span>
+              {option.note === undefined ? (
+                <span className="mep-sub-title">
+                  {parity ? option.label : displayName(option.value, option.label)}
+                </span>
+              ) : (
+                // The tags read under the name; a blocked row's tags start
+                // with what stops it, and its title says why in a sentence.
+                <span className="mep-sub-copy">
+                  <span className="mep-sub-title">
+                    {parity ? option.label : displayName(option.value, option.label)}
+                  </span>
+                  <span className="mep-sub-note">{option.note}</span>
+                </span>
+              )}
               {option.value === modelValue && (
                 <span className="mep-sub-check">
                   <CheckMark />

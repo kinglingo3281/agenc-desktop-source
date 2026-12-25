@@ -90,7 +90,7 @@ it("hides unsupported balance options while preserving supported checks, local s
         const checkTypographyThemes=async fixture=>{for(const[name,theme]of[['dark','theme-dark'],['light',''],['dark-glass','theme-dark theme-glass'],['light-glass','theme-glass']]){await js('document.documentElement.className='+JSON.stringify(theme));await pause(100);typographyAppearances.push({fixture,theme:name,width:680,...await snap()});await capture('provider-spend-'+fixture+'-'+name)}await js('document.documentElement.className="theme-dark"');await pause(100)};
         try{
           await win.loadFile(process.env.SPEND_HTML);await pause(200);const initial=await snap();
-          const unsupported=[];for(const providerId of ['cerebras','grok','openai','anthropic','gemini','meta','qwen','qwen-token-plan','zai','zai-coding-plan','groq','mistral','github','minimax','nvidia-nim','amazon-bedrock','venice','ollama','lmstudio','openai-compatible','unknown-provider']){await change({providerId});unsupported.push({providerId,...await snap()})}
+          const unsupported=[];for(const providerId of ['cerebras','grok','openai','anthropic','gemini','meta','qwen','qwen-token-plan','zai','zai-coding-plan','groq','mistral','github','minimax','nvidia-nim','ollama','lmstudio','openai-compatible','unknown-provider']){await change({providerId});unsupported.push({providerId,...await snap()})}
           await change({providerId:'cerebras'});await js('window.record(99,false,"unpriced-model","unknown-only")');await pause(100);const unknownCost=await snap();await capture('provider-spend-unknown-cost');
           const emptyAppearances=[];for(const [name,theme]of[['dark','theme-dark'],['light',''],['dark-glass','theme-dark theme-glass'],['light-glass','theme-glass']]){await js('document.documentElement.className='+JSON.stringify(theme));for(const width of [680,320]){win.setSize(width,700);await pause(120);emptyAppearances.push({theme:name,width,...await snap()});await capture('provider-spend-empty-'+name+'-'+width)}};
           win.setSize(680,800);await js('document.documentElement.className="theme-dark";window.record(0,true,"free-model","recorded-zero")');await pause(100);const recordedZero=await snap();await capture('provider-spend-recorded-zero');
@@ -137,7 +137,7 @@ it("hides unsupported balance options while preserving supported checks, local s
     const result = JSON.parse(output.slice(marker + 7));
     expect(result.initial).toMatchObject({ requestCount: 0, amount: null, localHeader: null, balances: [], warning: false, changes: [], balanceVisible: true });
     expect(result.initial.buttons).toEqual(expect.arrayContaining(["Refresh balance", "Open billing"]));
-    expect(result.unsupported).toHaveLength(21);
+    expect(result.unsupported).toHaveLength(19);
     for (const state of result.unsupported) {
       expect(state, state.providerId).toMatchObject({ requestCount: 0, balanceVisible: false, balances: [], links: [], amount: null, localHeader: null });
       expect(state.buttons, state.providerId).toEqual(["Save"]);

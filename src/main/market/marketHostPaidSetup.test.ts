@@ -4,20 +4,24 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { imageId, type AgentImageView } from "../../shared/agentRoomImage.js";
 import type { MarketEarningState } from "../../shared/market.js";
+import { MODEL_NOT_IN_ACCOUNT, paidAgentLine } from "../../shared/paidAgent.js";
+import { reviewedModels, startingModels, type PaidModel, type PaidModelChoice } from "../../shared/paidModels.js";
 import type { PaidAgentChoice, PaidRoomAgent } from "../../shared/paidRoomAgents.js";
 import { LoginRefused } from "./hostLogin/types.js";
-import { MarketHost } from "./marketHost.js";
+import { MarketHost, ModelRefused } from "./marketHost.js";
 import { setupRefusalLine } from "./workerSetup.js";
 
 const MB = 1024 * 1024;
 type Paid = NonNullable<MarketEarningState["paidAgent"]>;
 
 /** A host whose Settings state is a stand-in: no wallet, no login, no key is read anywhere. */
-function host(options: { installed?: PaidRoomAgent[]; profiles?: Paid["profiles"]; choice?: PaidAgentChoice; refuse?: Error; baseBytes?: number; noImages?: boolean; available?: boolean } = {}) {
+function host(options: { installed?: PaidRoomAgent[]; profiles?: Paid["profiles"]; choice?: PaidAgentChoice; refuse?: Error; baseBytes?: number; noImages?: boolean; available?: boolean; refuseModel?: Error } = {}) {
   const installed = new Set<string>(options.installed ?? []);
   const saved: string[] = [];
   const settings: string[] = [];
   let choice: PaidAgentChoice = options.choice ?? "core";
+  const models: Partial<Record<PaidRoomAgent, PaidModelChoice>> = {};
+  const modelNow = (agent: PaidRoomAgent) => models[agent] ?? startingModels[agent];
   const images = (): AgentImageView[] => (["claude-code", "grok", "antigravity-business", "dsh"] as PaidRoomAgent[]).map((agent) => ({
     id: imageId(agent), group: agent === "claude-code" ? "claude-code" : agent === "dsh" ? "dsh" : "acp", name: agent, installed: installed.has(agent), hasFiles: installed.has(agent), bytes: installed.has(agent) ? 0 : 40 * MB + (options.baseBytes ?? 0), have: 0,
   }) as AgentImageView);
@@ -35,6 +39,15 @@ function host(options: { installed?: PaidRoomAgent[]; profiles?: Paid["profiles"
       if (options.refuse) throw options.refuse;
       saved.push(next); choice = next;
     },
+    paidModelNow: modelNow,
+    setPaidModel: async (agent: PaidRoomAgent, id: string, effort: PaidModelChoice["effort"], shown?: PaidModel) => {
+      if (options.refuseModel) throw options.refuseModel;
+      saved.push(`${agent} ${id} ${effort}`);
+      models[agent] = { model: reviewedModels.anthropic.find((row) => row.id === id)!, ...(effort !== undefined && { effort }) };
+      // The figures that the person said yes to go along.
+      expect(shown).toEqual(models[agent]!.model);
+    },
+    paidJobModel: () => choice === "core" ? "" : paidAgentLine(choice, modelNow(choice)),
     agentRooms: { action: (_a: string, id: string, _e: unknown, changed: () => void) => { down += 1; setTimeout(() => { installed.add(["claude-code", "grok", "antigravity-business", "dsh"].find((agent) => imageId(agent as PaidRoomAgent) === id)!); changed(); }, 5); }, views: images, removing: () => false, stop: () => {} } as never,
     showMarketSettings: () => settings.push("market"),
     earningLookMs: 10,
@@ -67,7 +80,7 @@ describe("what a setup card says about an agent for paid jobs", () => {
   it("downloads dsh separately and requires ACP admission and the existing dsh login", async () => {
     const h = host({ profiles: [{ id: "dsh", saved: false, own: "Uses dsh." }] });
     const plan = h.host.paidSetupPlan("dsh");
-    expect(plan).toMatchObject({ roomMissing: true, uses: "Paid jobs use your dsh login on this computer (DeepSeek Flash)." });
+    expect(plan).toMatchObject({ roomMissing: true, uses: "Paid jobs use your dsh login on this computer." });
     expect((await h.host.setPaidAgent("dsh", "pasted")).ok).toBe(false);
     // This stub has no wallet capability. The same guard as the shared ACP room applies.
     expect(await h.host.setUpPaidAgent("card", plan, new AbortController().signal, () => true)).toMatch(/^This agent's room needs a Market update\. Market updates itself when paid jobs are idle\.$/);
@@ -80,6 +93,35 @@ describe("what a setup card says about an agent for paid jobs", () => {
   it("the plan carries no credential: only words, sizes and flags", () => {
     const text = JSON.stringify(host({ profiles: [{ id: "grok", saved: true, own: "Uses your Grok Build key on this computer (xai)." }] }).host.paidSetupPlan("grok"));
     expect(text).not.toMatch(/sk-|xai-|Bearer|token/i);
+  });
+});
+
+describe("a model that the person named", () => {
+  const opusMax: PaidModelChoice = { model: reviewedModels.anthropic.find((row) => row.id === "claude-opus-5-6")!, effort: "max" };
+  const run = (h: ReturnType<typeof host>, model: PaidModelChoice, current = () => true) =>
+    h.host.setUpPaidAgent("card", h.host.paidSetupPlan("claude-code", model), new AbortController().signal, current);
+
+  it("is saved after the agent, and is no step any more once the agent has it", async () => {
+    const h = host({ installed: ["claude-code"] });
+    expect(h.host.paidSetupPlan("claude-code", opusMax).model).toEqual(opusMax);
+    expect(await run(h, opusMax)).toBeNull();
+    expect(h.saved).toEqual(["claude-code", "claude-code claude-opus-5-6 max"]);
+    expect(h.host.paidSetupPlan("claude-code", opusMax)).not.toHaveProperty("model");
+    expect(h.host.paidSetupPlan("claude-code", { ...opusMax, effort: "high" }).model?.effort).toBe("high");
+    expect(await run(h, opusMax)).toBeNull();
+    expect(h.saved).toHaveLength(2);
+  });
+
+  it("that the account cannot use stops the setup, and the card says what the jobs run on", async () => {
+    const h = host({ installed: ["claude-code"], refuseModel: new ModelRefused(MODEL_NOT_IN_ACCOUNT) });
+    expect(await run(h, opusMax)).toBe("Your account cannot use this model. Paid jobs use Claude Code with Claude Haiku 4.5 in the job room.");
+    expect(h.saved).toEqual(["claude-code"]);
+  });
+
+  it("is not saved when the setup was stopped meanwhile", async () => {
+    const h = host({ installed: ["claude-code"] });
+    expect(await run(h, opusMax, () => h.saved.length === 0)).toMatch(/stopped/);
+    expect(h.saved).toEqual(["claude-code"]);
   });
 });
 

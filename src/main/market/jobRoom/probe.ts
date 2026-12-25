@@ -123,10 +123,12 @@ export function readProbe(output: string): Map<string, Answer> {
 async function probeWithModelDisk(room: Room, script: string, signal?: AbortSignal) {
   const stop = new AbortController();
   const reply = randomBytes(16).toString("hex");
-  const close = await openModelChannel(room.dir, async request => request === "check" ? reply : null, stop);
+  let broke: string | undefined;
+  const close = await openModelChannel(room.dir, async request => request === "check" ? reply : null, stop, undefined, why => { broke = why; });
   try {
     const boot = "# model check " + reply + "\n" + script;
-    return await runInRoom(room, boot, 30, [], signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, true);
+    const result = await runInRoom(room, boot, 30, [], signal ? AbortSignal.any([signal, stop.signal]) : stop.signal, true);
+    return broke === undefined ? result : { ...result, failure: `the room lost its connection to AgenC: ${broke}` };
   } finally {
     await close();
   }

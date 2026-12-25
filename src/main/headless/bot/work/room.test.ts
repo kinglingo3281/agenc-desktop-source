@@ -141,6 +141,19 @@ describe(`a command in the room (${which})`, { timeout: 60_000 }, () => {
     expect(lstatSync(join(folder, "work/large")).size).toBe(4 * GB);
   });
 
+  it.runIf(process.platform === "linux")("gets nothing of what the program that started AgenC had left open", async () => {
+    // Node.js closes 9 and 16 itself. After the gap it no longer looks.
+    const started = (command: string) => new Promise<number | null>(resolve => {
+      const agenc = spawn("/bin/bash", ["-c", 'exec 9< "$1" 16< "$1" 30< "$1" 200> "$1/theirs"; shift; exec "$@"', "bash", root, process.execPath, file, "0", "run", folder, bwrap, command], { stdio: "ignore" });
+      agenc.once("close", resolve);
+    });
+    const file = await program("work/testing/cut.ts");
+    expect(await started("ls /proc/self/fd > ../out/open; ls /proc/self/fd/30/ > ../out/there 2> /dev/null; echo mine > /proc/self/fd/200")).not.toBe(0);
+    expect(read("out/open")).toBe("0\n1\n2\n3\n");
+    expect(read("out/there")).toBe("");
+    expect(readFileSync(join(root, "theirs"), "utf8")).toBe("");
+  });
+
   it("says that there was no internet when it looks like it, and only then", async () => {
     const line = (how: string) => `This command had no internet. To fetch packages or clone a public repository, run it with ${how}`;
     for (const words of ["curl: (6) Could not resolve host: example.com", "npm error code ENOTFOUND", "Error: getaddrinfo EAI_AGAIN registry.npmjs.org",

@@ -1,5 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { DELEGATE_TOOL_NAMES } from "./delegation/delegateTools.js";
+import { MARKET_TOOL_NAMES } from "./market/marketTools.js";
 
 /**
  * The Desktop tools each chat has loaded, kept across app runs.
@@ -29,6 +31,21 @@ const SEARCH_TOOLS = "system.searchTools";
 export const TOOL_LOADS_CHATS_SAVED = 500;
 const TOOLS_PER_CHAT = 64;
 
+/**
+ * Every tool of the control server (tests/desktop-instructions-size.test.ts holds this list to it). The chat's
+ * instructions name them without the server, or as a group, and Core loads them so (agenc-core tool-search.ts).
+ */
+export const DESKTOP_TOOL_NAMES: readonly string[] = [
+  ...["tabs", "open_tab", "select_tab", "close_tab", "navigate", "snapshot", "read_text", "click", "type", "press_key", "scroll", "back",
+    "forward", "reload", "screenshot", "evaluate", "wait_for", "downloads", "console"].map(name => `browser_${name}`),
+  ...["list", "open", "read", "run", "type", "close"].map(name => `terminal_${name}`),
+  ...["state", "settings_update", "settings_open", "session_open", "session_update", "project_select", "window_state", "window", "routines_open"].map(name => `desktop_${name}`),
+  ...["list", "get", "create", "update", "delete", "run", "runs", "cancel"].map(name => `desktop_routine_${name}`),
+  ...MARKET_TOOL_NAMES, ...DELEGATE_TOOL_NAMES,
+];
+/** A group as Core reads one: at least three characters before the star. */
+const GROUP = /^([A-Za-z][A-Za-z0-9_-]{2,})\*$/u;
+
 /** `mcp.<server>.<tool>` for one of Desktop's own tools, in Core's name or its function name; otherwise undefined. */
 function desktopToolName(name: string): string | undefined {
   for (const server of DESKTOP_SERVERS) {
@@ -44,11 +61,19 @@ function desktopToolName(name: string): string | undefined {
 const unique = (names: readonly (string | undefined)[]): string[] =>
   [...new Set(names.filter((name): name is string => name !== undefined))];
 
+/** The Desktop tools one selection names: an exact name, a name without its server (`market_find`), or a group (`browser_*`). */
+function selected(pick: string): (string | undefined)[] {
+  const exact = desktopToolName(pick);
+  if (exact !== undefined) return [exact];
+  const server = process.platform === "win32" ? DESKTOP_SERVERS[1] : DESKTOP_SERVERS[0];
+  const group = GROUP.exec(pick)?.[1];
+  return DESKTOP_TOOL_NAMES.filter(name => group === undefined ? name === pick : name.startsWith(group)).map(name => `mcp.${server}.${name}`);
+}
+
 /**
- * Desktop tools a call loaded or used: a Desktop tool itself, or the exact
- * names a system.searchTools call selected (`select`, or `select:` in `query`,
- * as Core reads them). A selection Core cannot resolve by itself, such as a bare
- * `market_find`, loads nothing and is not counted.
+ * Desktop tools a call loaded or used: a Desktop tool itself, or the names a
+ * system.searchTools call selected (`select`, or `select:` in `query`, as Core
+ * reads them).
  */
 export function desktopToolsOfCall(toolName: string, input: unknown): string[] {
   const own = desktopToolName(toolName);
@@ -63,7 +88,7 @@ export function desktopToolsOfCall(toolName: string, input: unknown): string[] {
   }
   if (typeof args.select === "string") picks.push(...args.select.split(","));
   else if (Array.isArray(args.select)) picks.push(...args.select.filter((pick): pick is string => typeof pick === "string"));
-  return unique(picks.map(pick => desktopToolName(pick.trim())));
+  return unique(picks.flatMap(pick => selected(pick.trim())));
 }
 
 type MessageContent = string | readonly { readonly type: string; readonly text?: unknown }[];

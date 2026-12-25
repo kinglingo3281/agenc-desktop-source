@@ -18,8 +18,8 @@ import {
  * ANTHROPIC_AUTH_TOKEN wins over ANTHROPIC_API_KEY (llm/provider-options.ts).
  * Companions come from docs/reference/env.md and the Core readers
  * (llm/provider-options.ts for organization and project, llm/provider-request.ts
- * for the OpenAI-compatible auth header, scheme, format and Azure version,
- * utils/model/bedrock.ts for the Bedrock region). Families are the key and
+ * for the OpenAI-compatible auth header, scheme, format and Azure version).
+ * Families are the key and
  * base URL names that go together where a provider has more than one pair.
  */
 const CORE_PROVIDER_ENDPOINTS: readonly {
@@ -40,6 +40,9 @@ const CORE_PROVIDER_ENDPOINTS: readonly {
   { provider: "anthropic", keys: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"], baseUrls: ["ANTHROPIC_BASE_URL"] },
   { provider: "lmstudio", keys: ["LMSTUDIO_API_KEY"], baseUrls: ["LMSTUDIO_BASE_URL"] },
   { provider: "openrouter", keys: ["OPENROUTER_API_KEY"], baseUrls: ["OPENROUTER_BASE_URL"] },
+  { provider: "venice", keys: ["VENICE_API_KEY"], baseUrls: ["VENICE_BASE_URL"] },
+  // ABLITERATION_API_KEY_ENV_VARS and ABLITERATION_BASE_URL_ENV_VARS (llm/registry/abliteration-models.ts).
+  { provider: "abliteration", keys: ["ABLIT_KEY", "ABLITERATION_API_KEY"], baseUrls: ["ABLITERATION_BASE_URL"] },
   { provider: "groq", keys: ["GROQ_API_KEY"], baseUrls: ["GROQ_BASE_URL"] },
   { provider: "deepseek", keys: ["DEEPSEEK_API_KEY"], baseUrls: ["DEEPSEEK_BASE_URL"] },
   { provider: "meta", keys: ["MODEL_API_KEY"], baseUrls: ["META_BASE_URL"] },
@@ -56,9 +59,6 @@ const CORE_PROVIDER_ENDPOINTS: readonly {
   { provider: "nvidia-nim", keys: ["NVIDIA_API_KEY"], baseUrls: ["NVIDIA_BASE_URL"] },
   { provider: "minimax", keys: ["MINIMAX_API_KEY"], baseUrls: ["MINIMAX_BASE_URL"] },
   { provider: "github", keys: ["GITHUB_TOKEN", "GH_TOKEN"], baseUrls: ["GITHUB_BASE_URL"] },
-  { provider: "amazon-bedrock",
-    keys: ["AWS_BEDROCK_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID", "AWS_BEDROCK_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_BEDROCK_SESSION_TOKEN", "AWS_SESSION_TOKEN"],
-    baseUrls: ["AWS_BEDROCK_BASE_URL"], companions: ["AWS_BEDROCK_REGION", "AWS_REGION", "AWS_DEFAULT_REGION"] },
 ];
 /** Core fixes these endpoints: no environment variable moves them. */
 const FIXED_ENDPOINT_KEYS = ["MOONSHOT_API_KEY", "OLLAMA_API_KEY"];
@@ -232,7 +232,8 @@ describe("provider endpoints travel with their keys", () => {
     if (overrides[baseUrl] !== undefined) expect(overrides[key] ?? launchKey(key)).toBe(launchKey(key));
   });
 
-  it.each(CORE_PROVIDER_ENDPOINTS.filter(({ families, provider }) => families !== undefined || provider === "openai"))(
+  // abliteration.ai: two key names Core tries in order, both paired with one base URL.
+  it.each(CORE_PROVIDER_ENDPOINTS.filter(({ families, provider }) => families !== undefined || provider === "openai" || provider === "abliteration"))(
     "pairs every key and base URL of $provider the way Core resolves them", ({ provider, keys, baseUrls }) => {
     const names = [...keys, ...baseUrls];
     for (let mask = 0; mask < 1 << names.length; mask += 1) {

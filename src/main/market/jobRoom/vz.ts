@@ -49,7 +49,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { MODEL_DISK } from "./connected/channel.js";
 import { kernelCommandLine } from "./kernelLine.js";
-import { COMMAND_STOPPED, commandImage, inboxDisk, lastCheck, notRun, RoomUnavailable, type AgentBoot, type Room, type RoomInbox, type RoomLimits, type RoomNode, type RoomResult } from "./room.js";
+import { COMMAND_STOPPED, commandImage, inboxDisk, LAST_WORD, lastCheck, notRun, RoomUnavailable, SWITCH_OFF_MS, type AgentBoot, type Room, type RoomInbox, type RoomLimits, type RoomNode, type RoomResult } from "./room.js";
 
 /** The vfkit build the room runs. packaging/vfkit.json pins the same one; a test holds them equal. */
 export const VFKIT_PIN = Object.freeze({
@@ -493,14 +493,20 @@ export async function runInVz(
     };
     child.stderr!.on("data", note);
     (child.stdio[3] as NodeJS.ReadableStream).on("data", note);
+    let switchOff: NodeJS.Timeout | undefined;
     (child.stdio[4] as NodeJS.ReadableStream).on("data", (chunk: Buffer) => {
       if (status.length < 256) status += chunk.toString("utf8");
+      if (switchOff !== undefined || !LAST_WORD.test(status)) return;
+      // The command has ended within its time, whatever the machine does now (as on Linux, room.ts).
+      clearTimeout(timer);
+      switchOff = setTimeout(kill, SWITCH_OFF_MS);
     });
     let done = false;
     const finish = (launchError: string | null): void => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(switchOff);
       signal?.removeEventListener("abort", onStop);
       child.stdin!.destroy();
       const exit = /^exit (\d{1,3})$/m.exec(status);

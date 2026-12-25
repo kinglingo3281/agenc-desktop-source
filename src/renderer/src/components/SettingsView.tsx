@@ -20,10 +20,13 @@ import {
 } from "react";
 
 import type {
+  LocalModelDetail,
   PermissionMode,
   ProviderStatusEntry,
   StateSnapshot,
 } from "../../../shared/types.js";
+import { onLiveModelsStale } from "../liveModelCache.js";
+import { readLiveModels } from "../liveModels.js";
 import type { AppUpdateState } from "../../../shared/appUpdates.js";
 import { usesRendererWindowControls } from "../../../shared/windowChromeGeometry.js";
 import type { AppUpdateAction } from "../useAppUpdate.js";
@@ -45,6 +48,7 @@ import { UiIcon } from "./UiIcon.js";
 import { WindowControls } from "./WindowControls.js";
 import { catalogContextWindow, catalogLabel, formatModelName,
   modelsForProvider, usableProviderDefault } from "../modelCatalog.js";
+import { formerProvider } from "../../../shared/formerProviders.js";
 import { PROVIDER_CATALOG } from "../providerCatalog.js";
 import { ensureZeroDataRetentionDefault } from "../zeroDataRetentionDefault.js";
 import {
@@ -1131,7 +1135,13 @@ export function SettingsView({
     null | "provider" | "model"
   >(null);
   const [dpLive, setDpLive] = useState<readonly string[]>([]);
+  const [dpLiveDetails, setDpLiveDetails] = useState<Readonly<Record<string, LocalModelDetail>>>({});
   const [dpLiveFor, setDpLiveFor] = useState<string | null>(null);
+  // A setting the listing depends on changed (OpenRouter's zero data
+  // retention): read it again, now if the picker is open.
+  useEffect(() => onLiveModelsStale((providerId) => {
+    setDpLiveFor((current) => (current === providerId ? null : current));
+  }), []);
   const [dpProbing, setDpProbing] = useState(false);
   const [dpError, setDpError] = useState<string | null>(null);
   const dpProbeEpochRef = useRef(0);
@@ -1157,13 +1167,14 @@ export function SettingsView({
     setDpError(null);
     try {
       if (defaultsProviderId === "openai") await onOpenAiAuthRefresh();
-      const result = await window.agenc.probeLocalModels(
+      const result = await readLiveModels(
         defaultsProviderId,
         dpUrl,
         dpMeta?.envVar,
       );
       if (result.ok && epoch === dpProbeEpochRef.current) {
         setDpLive(result.models);
+        setDpLiveDetails(result.details ?? {});
         setDpLiveFor(defaultsProviderId);
       } else if (!result.ok && epoch === dpProbeEpochRef.current) {
         setDpError(describeProbeError(result.error, dpMeta?.kind === "local" ? "local" : "cloud"));
@@ -1210,6 +1221,7 @@ export function SettingsView({
     providerId: defaultsProviderId,
     curated: dpCurated,
     discovered: dpLiveFor === defaultsProviderId ? dpLive : [],
+    discoveredDetails: dpLiveDetails,
     discoveryCurrent: dpLiveFor === defaultsProviderId,
   });
   const dpProviders = (() => {
@@ -1221,7 +1233,7 @@ export function SettingsView({
       const envVar = entry?.keyEnvVar ?? meta.envVar;
       return envVar !== undefined && storedKeys.includes(envVar);
     };
-    return PROVIDER_CATALOG.filter((meta) => meta.kind !== "preset").map(
+    return PROVIDER_CATALOG.map(
       (meta) => ({
         id: meta.id,
         name: meta.name,
@@ -1613,11 +1625,17 @@ export function SettingsView({
                     onSubagentLimitChange: (provider, field, value) => void changeSubagentLimit(provider, field, value),
                     compatBaseUrl: settingsCache.compatBaseUrl,
                     localBaseUrls: settingsCache.localBaseUrls,
-                    compatEntry: (providers ?? []).find(
-                      (entry) => entry.provider === "openai-compatible",
-                    ),
-                    onProbeCloud: (provider, url, authEnvVar) =>
-                      window.agenc.probeLocalModels(provider, url, authEnvVar),
+                    onAdoptVeniceKey: async () => {
+                      const result = await window.agenc.adoptVeniceCustomEndpointKey();
+                      if (result.ok) {
+                        // Like a key saved in the dialog: new sessions carry it at once.
+                        onProviderCredentialChanged();
+                        await refreshProvidersData();
+                        bump();
+                      }
+                      return result;
+                    },
+                    onProbeCloud: readLiveModels,
                     onProbeLocal: (provider, url) =>
                       window.agenc.probeLocalModels(provider, url),
                     onSaveLocalUrl: async (provider, url) => {
@@ -1670,7 +1688,7 @@ export function SettingsView({
                     saving={crossProviderSaving}
                     error={crossProviderError}
                     notice={crossProviderNotice}
-                    providerName={(provider) => PROVIDER_CATALOG.find((meta) => meta.id === provider)?.name ?? provider}
+                    providerName={(provider) => PROVIDER_CATALOG.find((meta) => meta.id === provider)?.name ?? formerProvider(provider) ?? provider}
                     unavailableReason={(provider) => subAgentUnavailableReason(provider, settingsCache.localBaseUrls)}
                     onChange={(next) => void changeCrossProvider(next)}
                   />

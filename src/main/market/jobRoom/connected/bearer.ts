@@ -40,10 +40,31 @@ const HASH_BASE = 257;
 /** HASH_BASE to the power MIN_PIECE, modulo 2^32: the weight of the byte that leaves the window. */
 const HASH_TOP = Array.from({ length: MIN_PIECE }).reduce<number>(h => Math.imul(h, HASH_BASE), 1);
 
+/**
+ * Whether an answer shows the credential, whole or as the last piece of it. Pieces of four bytes or more are matched across the
+ * whole claim, and shorter ones across any `memory` answers in a row: 64, which was all that a claim could hold until its calls
+ * were limited by money and time alone. For longer they say nothing: single letters and numbers come in every order when a job
+ * runs for hours, and in the end they spell anything.
+ */
 export function jobBearerFilter(
   token: string,
   ledger?: ReflectionLedger,
+  memory = 64,
 ): (message: object, providerFields?: object) => boolean {
+  const tag = createHash("sha256").update(token).digest("hex");
+  // Two memories, one begun so many answers after the other. The older one goes when it has seen twice as many.
+  let older = pieces(token, ledger?.read(tag)), newer = pieces(token, older.long()), answers = 0;
+  return (message, providerFields = message) => {
+    if (answers > 0 && answers % memory === 0) [older, newer] = [newer, pieces(token, older.long())];
+    answers++;
+    if (older.shows(message, providerFields) || newer.shows(message, providerFields)) return true;
+    ledger?.save(tag, older.state());
+    return false;
+  };
+}
+
+/** What was seen of the credential so far: from `previous` on, as `state` gives it. `long` is what stays of it for the whole claim. */
+function pieces(token: string, previous: number[][] | undefined) {
   const bytes = Buffer.from(token);
   const spellings = new Set<string>();
   // The first and last base64 digit may include neighboring bytes.
@@ -55,8 +76,6 @@ export function jobBearerFilter(
       spellings.add(data.toString(encoding).slice(start, end));
   }
   const patterns = [token, bytes.toString("hex"), ...spellings];
-  const tag = createHash("sha256").update(token).digest("hex");
-  const previous = ledger?.read(tag);
   if (
     previous &&
     (!Array.isArray(previous) || (previous.length < patterns.length || previous.length > patterns.length + 4))
@@ -102,7 +121,10 @@ export function jobBearerFilter(
   }
   const percent = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"));
 
-  return (message, providerFields = message) => {
+  const state = (): number[][] =>
+    [...progress.map(offsets => [...offsets]), [...decoded], ...bitStates.map(s => [...s.positions]), [...covered]];
+  const long = (): number[][] => state().map((row, i, all) => i === all.length - 1 ? row : []);
+  const shows = (message: object, providerFields: object): boolean => {
     const fields: string[] = [];
     strings(message, fields);
     // Provider-controlled text that the reply does not show still counts: pieces of the credential
@@ -236,10 +258,7 @@ export function jobBearerFilter(
         for (const pos of active) remembered.add(pos);
       }
     }
-    ledger?.save(
-      tag,
-      [...progress.map(offsets => [...offsets]), [...decoded], ...bitStates.map(s => [...s.positions]), [...covered]],
-    );
     return false;
   };
+  return { shows, state, long };
 }

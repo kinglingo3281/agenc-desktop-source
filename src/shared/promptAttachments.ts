@@ -176,6 +176,14 @@ export function nativeImageDelivery(
   };
 }
 
+/**
+ * An attached folder rides as its path with a separator at the end, in the composer, in a saved draft and in the
+ * message, so nothing takes a folder named "x.png" for a picture. A file's path never ends that way.
+ */
+export function isFolderPath(path: string): boolean {
+  return /[\\/]$/.test(path);
+}
+
 /** A model transition has no trustworthy attachment capability until it settles. */
 export function nativeImageCapability(
   modelSeesImages: boolean | null | undefined,

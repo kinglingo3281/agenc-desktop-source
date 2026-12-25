@@ -4,7 +4,8 @@ import { legacyPidBlocksStart } from "./legacyPid.js";
 import { compareVersions, isValidVersion } from "../updateManifest.js";
 import walletPin from "../../../packaging/wallet-service.json";
 import { walletArguments } from "./pinnedWallet.js";
-import { roomLoginWords, CODEX_PLAN_UNAVAILABLE, isCodexChoice, paidJobsOff } from "../../shared/paidAgent.js";
+import { roomLoginWords, CODEX_PLAN_UNAVAILABLE, isCodexChoice, MODEL_ADMISSION, paidJobMs, paidJobsOff, PAYS_TOO_LITTLE, paysTooLittleLine, type NamedPaidModel } from "../../shared/paidAgent.js";
+import { jobTime, PAID_EFFORTS, type PaidEffort, type PaidModel, type PaidModelChoice } from "../../shared/paidModels.js";
 import { LoginRefused } from "./hostLogin/types.js";
 import { imageId, isAgentImageId } from "../../shared/agentRoomImage.js";
 import type { AgentRoomDownloads } from "./agentRoomDownloads.js";
@@ -88,7 +89,7 @@ import {
 import { doorsFile, doorsText, NO_DOORS, parseDoors, PICTURES_OFFERED } from "./jobRoom/doors.js";
 import { JOB_WORKER_LABELS, parseWorker, workerFile } from "./jobWorker.js";
 import { APPROVAL_REQUIRED, FUNDING_UNCONFIRMED, fundingApprovalText, STILL_SAVING, validListingPeriod } from "../../shared/market.js";
-import type { MarketEarnQuoteRequest, MarketEarnQuoteResult, MarketEarnsNotBack, MarketFundingApprovalResult, PaidSetupPlan } from "../../shared/market.js";
+import type { MarketEarnQuoteRequest, MarketEarnQuoteResult, MarketEarnsNotBack, MarketFundingApprovalResult, PaidModelList, PaidSetupPlan } from "../../shared/market.js";
 import { walletWords } from "./walletWaits.js";
 import { listAllJobs } from "../../shared/marketJobs.js";
 import {
@@ -200,7 +201,9 @@ const LEGACY_WALLET_SOCKET_DIGEST = "9bc296b9314117c3d9d35359fbe36bd7f6db1eab6d8
  * A new version takes the first row, and the released pin of the one before it stays below.
  */
 const WALLET_RELEASES = [
-  ["0.1.42", walletPin.bundle.sha256],
+  ["0.1.44", walletPin.bundle.sha256],
+  ["0.1.43", "a64b11311247ffc185d859b14c7f05f0ebe1c1427ee1b361061b4fe05af55fba"],
+  ["0.1.42", "6e8b867ca26de740f1b45d7e5e40574a874a995149b0eb5cef700c2d68198372"],
   ["0.1.41", "22131a7397519aeaccac8521e1033e629abc0c60db27fb524213bb1d9462a679"],
   ["0.1.39", "c5e158073cda32669301d03234c4dd529016a3c40df5845b1d3b700337568161"],
   ["0.1.38", "96067575640ec5859473ed1d1c30364fd2221e34ee06704bb02142552511be99"],
@@ -374,7 +377,7 @@ export interface DeliveryStoreConfig {
   readonly artifactBaseUrl: string;
   /** Where an earning agent publishes its work, signed with its own wallet. */
   readonly artifactUploadUrl: string;
-  /** The marketplace registry the AgenC kit publishes to; deliveries are read from it only, as `<base>/<h>`. */
+  /** The marketplace registry: deliveries are read from it as `<base>/<h>`, and go there while the route above is away. */
   readonly artifactRegistryUrl?: string;
 }
 
@@ -417,7 +420,7 @@ export interface MarketHostDeps {
   /** A preconfigured room to enable while its host setting exists. */
   readonly conditionalRoom?: () => { setting: string; when?: "core"; executor: EarnExecutorConfig } | null;
   readonly defaultRoomSetting?: string;
-  readonly liveRoom?: () => {setting:string; keyStore:string; coreCandidates:string[]; baseFiles:string[]; agentFiles:string[]; codexFiles?:string[]; codexPlanMinimumCents?:number; piFiles?:string[]; piPrices?:Record<string,{baseTicks:number;inputTicksPerByte:number;tokenHold?:number;needsExpiry?:boolean}>; acpFiles?:string[]; acpPrices?:Record<string,{baseTicks:number;inputTicksPerByte:number;needsExpiry?:boolean}>; generationFiles:string[]} | null;
+  readonly liveRoom?: () => {setting:string; keyStore:string; coreCandidates:string[]; baseFiles:string[]; agentFiles:string[]; models?:string; codexFiles?:string[]; piFiles?:string[]; piAgents?:string[]; acpFiles?:string[]; acpAgents?:Record<string,{needsExpiry?:boolean}>; generationFiles:string[]} | null;
   /** Whether this computer can run a paid job in a sealed virtual computer. Default no. */
   readonly hasJobRoom?: () => boolean;
   /**
@@ -452,6 +455,14 @@ export interface MarketHostDeps {
   readonly paidAgentState?: () => NonNullable<MarketEarningState["paidAgent"]>;
   readonly checkPaidLogin?: (choice: "codex-plan" | "claude-code") => Promise<string>;
   readonly setPaidAgent?: (choice: PaidAgentChoice, token?: string, receipt?: string) => void | Promise<void>;
+  /** The models the agent can do paid jobs with. Those of OpenCode and Nous are read from their own list. */
+  readonly paidModels?: (agent: PaidRoomAgent) => Promise<readonly PaidModel[]>;
+  /** The model and effort a person named in a chat, as a choice for that agent. Throws a `ModelRefused` with what to say. */
+  readonly namedPaidModel?: (agent: PaidRoomAgent, said: NamedPaidModel) => Promise<PaidModelChoice>;
+  /** What the agent would do paid jobs with now. Null: its model has to be chosen again. */
+  readonly paidModelNow?: (agent: PaidRoomAgent) => PaidModelChoice | null;
+  /** Checks the model with the agent's account and saves it for the next job. Throws a `ModelRefused` with what to say. Core has only an effort. */
+  readonly setPaidModel?: (agent: PaidAgentChoice, model: string | undefined, effort: PaidEffort | undefined, shown?: PaidModel) => Promise<void>;
   /** The model or agent shown in Settings for paid jobs. */
   readonly paidJobModel?: () => string | null;
   /**
@@ -648,12 +659,23 @@ export function showsEveryJob(overview: Pick<WalletOverview, "earning">): boolea
   return overview.earning === "off" || (Array.isArray(capabilities) && capabilities.includes(EARN_FINISHING));
 }
 
+/** A model for paid jobs that was not saved, with the sentence that says why. */
+export class ModelRefused extends Error {}
+/** OpenCode or Nous did not give their list of models. */
+export const MODELS_UNREAD = "The list of models could not be read.";
+
+/** The job room's command (`coreEarnExecutor`) with what the wallet knows for each job: Core's program now, the seconds of the job's own model, and its deadline. */
+export const liveRoomArgv = (argv: readonly string[]): string[] =>
+  argv.map((part, i) => i === 4 ? "{roomCore}" : i === 5 ? "{jobSeconds}" : part === "{jobExpires}" ? "{jobDeadline}" : part);
+
 /**
  * How long quitting waits at most for a paid job real money in this app is
- * doing (`finishPaidJobs`). A job program runs 15 minutes at most
- * (`EARN_JOB_TIMEOUT_MS` in marketBoot.ts); the rest is for its delivery.
+ * doing (`finishPaidJobs`): the longest a job may take, at max effort
+ * (`jobTime`), and a quarter of an hour for its delivery.
  */
-const QUIT_WAIT_MAX_MS = 30 * 60_000;
+const QUIT_WAIT_MAX_MS = jobTime({ effort: "max" } as PaidModelChoice) + 15 * 60_000;
+/** A check of Market that got no answer waits longer the next time, up to this. */
+const PROBE_TIMEOUT_MAX_MS = 30 * 60_000;
 
 /** AgenC's connection is asked about its limit at most this often. */
 const AGENC_LIMIT_ASK_GAP_MS = 60_000;
@@ -729,7 +751,7 @@ interface Running {
   /** Only a collection quoted on this connection can cross the transfer pause. */
   readonly collections: Map<string, CreditQuote>;
   legacy?: boolean;
-  readonly acpAdmission: boolean;
+  readonly modelAdmission: boolean;
   /** The service as this app's own child, or null when it runs in the background. */
   readonly child: ChildProcess | null;
   /** The background service this app is connected to, when it is one. */
@@ -1199,11 +1221,12 @@ function servicePrice(price: Record<string, unknown>): PriceInput | null {
 /** Keep only the agent, service and price fields the wallet accepts for a quote. */
 export function earnQuoteParams(request: unknown): MarketEarnQuoteRequest | null {
   if (request === null || typeof request !== "object") return null;
-  const { agentId, offerId, offer, minPayCents } = request as Record<string, unknown>;
+  const { agentId, offerId, offer, minPayCents, usdc } = request as Record<string, unknown>;
   if (typeof agentId !== "string" || agentId.length === 0 || agentId.length > 128) return null;
+  if (usdc !== undefined && usdc !== true) return null;
   if (offerId !== undefined && (typeof offerId !== "string" || offerId.length === 0 || offerId.length > 128)) return null;
   if (minPayCents !== undefined && (offer !== undefined || typeof minPayCents !== "number" || !Number.isSafeInteger(minPayCents) || minPayCents < 0)) return null;
-  if (offer === undefined) return { agentId, ...(offerId !== undefined && { offerId }), ...(minPayCents !== undefined && { minPayCents }) };
+  if (offer === undefined) return { agentId, ...(usdc && { usdc }), ...(offerId !== undefined && { offerId }), ...(minPayCents !== undefined && { minPayCents }) };
   if (offer === null || typeof offer !== "object") return null;
   const { name, summary, price, terms, deliverySecs, setupId, enableEarns } = offer as Record<string, unknown>;
   if (setupId !== undefined && (typeof setupId !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(setupId) || Object.hasOwn(Object.prototype, setupId))) return null;
@@ -1212,7 +1235,7 @@ export function earnQuoteParams(request: unknown): MarketEarnQuoteRequest | null
   if (typeof name !== "string" || typeof summary !== "string" || price === null || typeof price !== "object") return null;
   const amount = servicePrice(price as Record<string, unknown>);
   if (amount === null || (terms !== undefined && (!terms || typeof terms !== "object" || Array.isArray(terms)))) return null;
-  return { agentId, ...(offerId === undefined ? {} : { offerId }), offer: { name, summary, price: amount, ...(setupId !== undefined && { setupId }), ...(enableEarns === true && { enableEarns: true }), ...(deliverySecs !== undefined && { deliverySecs }), ...(terms !== undefined && { terms }) } };
+  return { agentId, ...(usdc && { usdc }), ...(offerId === undefined ? {} : { offerId }), offer: { name, summary, price: amount, ...(setupId !== undefined && { setupId }), ...(enableEarns === true && { enableEarns: true }), ...(deliverySecs !== undefined && { deliverySecs }), ...(terms !== undefined && { terms }) } };
 }
 
 /**
@@ -1514,7 +1537,8 @@ export class MarketHost {
       quote:agentId=>ownerCall("work.quoteManual",{agentId}),
       prepareRoom:(id,plan,signal,allowed,agentId,paid)=>this.#prepareOfferRoom(id,plan,signal,allowed,"worker",agentId,paid),
       finishRoom:(id,committed)=>this.#finishOfferRoom(id,committed),
-      paidPlan:agent=>this.paidSetupPlan(agent),
+      paidPlan:(agent,model)=>this.paidSetupPlan(agent,model),
+      paidModel:async (agent,said)=>{if(!this.#deps.namedPaidModel)throw new Error("The model for paid jobs is chosen in Settings > Market.");return this.#deps.namedPaidModel(agent,said);},
       preparePaid:(id,paid,signal,current)=>this.setUpPaidAgent(id,paid,signal,current),
       setupSignIn:id=>this.paidSetupSignIn(id),
       showSettings:()=>this.#deps.showMarketSettings?.(),
@@ -2051,11 +2075,10 @@ export class MarketHost {
     const chosenWork = Array.isArray(overview.capabilities) && overview.capabilities.includes("chosen-work");
     const ownDelivery = overview.capabilities?.includes("own-delivery-v2") === true && overview.capabilities.includes("scoped-work");
     const discovery = Array.isArray(overview.capabilities) && overview.capabilities.includes(DISCOVERY_CAPABILITY);
-    const acpAdmission = (overview.capabilities as readonly string[] | undefined)?.includes("room-acp-admission-v2") === true;
-    const selected = this.#deps.paidAgentState?.().choice;
-    const needsAcp = isPaidRoomAgent(selected) && selected !== "claude-code" && !isCodexChoice(selected);
+    const modelAdmission = (overview.capabilities as readonly string[] | undefined)?.includes(MODEL_ADMISSION) === true;
+    const needsModels = isPaidRoomAgent(this.#deps.paidAgentState?.().choice);
     const wrongLocation = base.background && network === "mainnet" && !this.#backgroundAllowed("mainnet");
-    const compatible = !wrongLocation && !legacy && (!needsAcp || acpAdmission) && isSellingWallet(overview) &&
+    const compatible = !wrongLocation && !legacy && (!needsModels || modelAdmission) && isSellingWallet(overview) &&
       overview.capabilities?.includes("job-terms") && overview.capabilities.includes("job-spend-quotes") &&
       overview.capabilities.includes("contests") && discovery && chosenWork && reviewCapable;
     const instance = base.child !== null
@@ -2085,7 +2108,7 @@ export class MarketHost {
       controlRead: Array.isArray(overview.capabilities) && overview.capabilities.includes("local-overview") ? { localOnly: true } : {},
       checksRoom,
       ...base, legacy, owner, agentId, projectAgents, outsideAgents, agents: new Map(), earning, update, reviewCapable,
-      acpAdmission, resident: !startedHere, updateStatus, generation: handover?.generation, decisionReads: 0, collections: new Map(),
+      modelAdmission, resident: !startedHere, updateStatus, generation: handover?.generation, decisionReads: 0, collections: new Map(),
       oneJobPerKey: isSellingWallet(overview), discovery, chosenWork, ownDelivery, instance, workPrices: new WorkPrices(),
     };
     if (network === "mainnet" && !handover?.retiring && !registration(join(this.#deps.userDataPath, "wallet", "mainnet")).retiring) {
@@ -2242,14 +2265,19 @@ export class MarketHost {
     const configured = conditionalRoom?.executor ?? executor;
     const liveRoom = configured?.readiness?.argv[2] === "self-test" ? this.#deps.liveRoom?.() : null;
     const local = liveRoom && configured?.readiness ? {
-      ...configured, argv:configured.argv.map((part,i)=>i === 4 ? "{roomCore}" : part === "{jobExpires}" ? "{jobDeadline}" : part),
+      ...configured, argv:liveRoomArgv(configured.argv),
       readiness:{...configured.readiness,argv:[...configured.readiness.argv.slice(0,5),"{roomCore}"]},
     } : configured;
     const roomExecutor = local ?? paired?.executor ?? null;
     // Practice money keeps its deliveries inside the practice marketplace.
     const deliveryStore = network === "sandbox" ? null : (this.#deps.deliveryStore?.() ?? null);
     // A paid background wallet can also be resumed while the panel is on practice money.
-    const rpcUrl = network === "sandbox" ? null : (network === this.#network ? this.#activeRpc : this.#resolveRpc())?.url ?? null;
+    const rpc = network === "sandbox" ? null : network === this.#network ? this.#activeRpc : this.#resolveRpc();
+    const rpcUrl = rpc?.url ?? null;
+    // Beside the person's own provider, for what they do and look at while that one is away. Only beside one that was checked to be
+    // Solana's main network as it was saved: an address from the environment can be a test network.
+    const { saved, environment } = this.connectionState();
+    const standInUrl = rpc?.agenc === false && saved !== null && environment === null ? this.#deps.ownConnection?.agencUrl?.() : undefined;
     return {
       unlockSecret: unlock.toString("base64"),
       ownerToken,
@@ -2265,6 +2293,7 @@ export class MarketHost {
       },
       ...(deliveryStore !== null ? { hosted: deliveryStore } : {}),
       ...(rpcUrl !== null ? { rpcUrl } : {}),
+      ...(standInUrl !== undefined ? { standInUrl } : {}),
       ...(network === "mainnet" && this.#deps.mainnetUsdcTable
         ? { usdcLookupTable: { network, address: this.#deps.mainnetUsdcTable } } : {}),
       ...(network === "sandbox" ? { practiceLamports: PRACTICE_LAMPORTS } : {}),
@@ -3003,6 +3032,8 @@ export class MarketHost {
         if (!agentId || this.#deps.pairedExecutor?.()?.agentId === agentId) return null;
         return this.#keptRoomLine(this.#takesNoPaidJobs(agentId));
       }
+      // A quote and the yes to one bring the room's own sentence without a code.
+      if (said.trim() === PAYS_TOO_LITTLE) return this.#takesNoPaidJobs(agentId) ? CODEX_PLAN_UNAVAILABLE : this.#paysTooLittle(agentId);
       const kind = roomTakeRefusal(said, code);
       if (kind === null) return null;
       if (this.#takesNoPaidJobs(agentId)) return CODEX_PLAN_UNAVAILABLE;
@@ -3014,6 +3045,20 @@ export class MarketHost {
     } catch {
       return null;
     }
+  }
+
+  /** How long a paid job may take with what is chosen in Settings > Market now. */
+  paidJobMs(): number {
+    const paid = this.#deps.paidAgentState?.();
+    const choice = paid?.choice === "core" ? { effort: paid.core?.effort ?? undefined } : paid?.model;
+    return paid && choice ? paidJobMs(paid.choice, choice) : 0;
+  }
+
+  /** A paired seller's jobs run on its peer, with a model of its own. */
+  #paysTooLittle(agentId: string | undefined): string | null {
+    if (agentId !== undefined && this.#deps.pairedExecutor?.()?.agentId === agentId) return null;
+    const paid = this.#deps.paidAgentState?.();
+    return paid === undefined ? null : paysTooLittleLine(paid.choice, paid.model);
   }
 
   /** Whether `agentId`'s paid jobs run on an agent that takes none in this version (`paidJobsOff`): never a paired seller's. */
@@ -4361,10 +4406,12 @@ export class MarketHost {
     try {
       if (!this.#deps.setPaidAgent || (choice !== "core" && !isPaidRoomAgent(choice)) ||
           (token !== undefined && (typeof token !== "string" || choice === "dsh" || choice === "codex-plan" || choice === "claude-code" || choice === "core"))) throw new Error();
-      if (choice !== "core" && choice !== "claude-code" && !isCodexChoice(choice)) {
-        await this.ensureStarted();
+      if (choice !== "core") {
+        const needsWallet = choice !== "claude-code" && !isCodexChoice(choice);
+        if (needsWallet) await this.ensureStarted();
         const running = this.#running;
-        if (!running?.acpAdmission) {
+        // A wallet of an earlier version counts with the price of one fixed model. It is replaced before this agent works.
+        if (needsWallet ? !running?.modelAdmission : running?.modelAdmission === false) {
           if (running?.resident && running.background && running.update === null) {
             running.update = WALLET_UPDATE_LINE;
             void this.#updateWhenIdle(running);
@@ -4382,6 +4429,28 @@ export class MarketHost {
       // A refused login says which agent to sign in to. Nothing else of the error is shown.
       const line = error instanceof LoginRefused ? error.message : "The agent could not be saved. Check its room, login and secure storage.";
       return { ok: false, message: line, state: this.earningState(), ...(error instanceof LoginRefused && { loginRefused: { signIn: error.signIn } }) };
+    }
+  }
+
+  async paidModels(agent: unknown): Promise<PaidModelList> {
+    try {
+      if (!this.#deps.paidModels || !isPaidRoomAgent(agent)) throw new Error();
+      return { ok: true, models: await this.#deps.paidModels(agent) };
+    } catch {
+      return { ok: false, message: MODELS_UNREAD };
+    }
+  }
+
+  /** Model and effort for the paid jobs of the agent chosen now. A job in hand keeps the ones it was taken for. `shown`: the model as a setup card had it. */
+  async setPaidModel(agent: unknown, model: unknown, effort: unknown, shown?: PaidModel): Promise<MarketEarningSaveResult> {
+    try {
+      if (!this.#deps.setPaidModel || (agent !== "core" && !isPaidRoomAgent(agent)) || this.#deps.paidAgentState?.().choice !== agent ||
+          (agent === "core" ? model !== undefined : typeof model !== "string") || (effort !== undefined && !PAID_EFFORTS.includes(effort as PaidEffort))) throw new Error();
+      await this.#deps.setPaidModel(agent, model as string | undefined, effort as PaidEffort | undefined, ...(shown ? [shown] : []));
+      this.#forgetRoomFailure();
+      return { ok: true, state: this.earningState() };
+    } catch (error) {
+      return { ok: false, message: error instanceof ModelRefused ? error.message : "The model could not be saved. Try again.", state: this.earningState() };
     }
   }
 
@@ -4496,9 +4565,9 @@ export class MarketHost {
 
   /**
    * What a setup card says about an agent for paid jobs, read from what Settings shows: the agent's room, whether it is
-   * chosen, and the line for its login or key. Nothing here reads a login or a key.
+   * chosen, the line for its login or key, and `model` when the agent does not have it already. Nothing here reads a login or a key.
    */
-  paidSetupPlan(agent: PaidRoomAgent): PaidSetupPlan {
+  paidSetupPlan(agent: PaidRoomAgent, model?: PaidModelChoice): PaidSetupPlan {
     const state = this.earningState();
     const paid = state.paidAgent;
     const name = paidRoomAgents[agent];
@@ -4512,12 +4581,13 @@ export class MarketHost {
     const plan: PaidSetupPlan = {
       agent, name, roomMissing, roomBytes: image && roomMissing ? Math.max(0, image.bytes - base) : 0,
       choose: paid.choice !== agent, uses: "",
+      ...(model !== undefined && JSON.stringify(this.#deps.paidModelNow?.(agent)) !== JSON.stringify(model) && { model }),
     };
     const profile = paid.profiles?.find((entry) => entry.id === agent);
     if (agent === "claude-code") plan.uses = "Paid jobs use your Claude Code login on this computer.";
     else if (agent === "codex-plan") plan.uses = "Paid jobs use your ChatGPT plan (Codex) login on this computer.";
     else if (agent === "dsh") {
-      plan.uses = "Paid jobs use your dsh login on this computer (DeepSeek Flash).";
+      plan.uses = "Paid jobs use your dsh login on this computer.";
       if (!profile?.own) plan.blocked = profile?.unavailable ?? roomLoginWords({ code: "no-key", agent });
     } else if (agent === "antigravity-business") {
       plan.uses = "Paid jobs use your Antigravity business login on this computer.";
@@ -4533,7 +4603,7 @@ export class MarketHost {
 
   paidSetupSignIn(id: string): boolean { return this.#setupSignIn.get(id) === true; }
 
-  /** The agent's room (download, then installed) and the agent for paid jobs, as Settings does them. Null when done. */
+  /** The agent's room (download, then installed), the agent for paid jobs and its model, as Settings does them. Null when done. */
   async setUpPaidAgent(id: string, paid: PaidSetupPlan, signal: AbortSignal, current: () => boolean): Promise<string | null> {
     this.#setupSignIn.delete(id);
     const halted = "Setup stopped. Nothing more was changed.";
@@ -4563,6 +4633,12 @@ export class MarketHost {
         // Antigravity's login holds no project: the row's form asks for one in Settings, never a paste field on a card.
         return setupRefusalLine(saved.message ?? "The agent could not be saved.");
       }
+    }
+    if (paid.model !== undefined) {
+      if (!current()) return halted;
+      const saved = await this.setPaidModel(paid.agent, paid.model.model.id, paid.model.effort, paid.model.model);
+      // The agent is chosen by now, so the card also says what its jobs run on.
+      if (!saved.ok) return [saved.message, saved.state.paidJobModel].filter(Boolean).join(" ");
     }
     return null;
   }
@@ -5936,7 +6012,7 @@ export class MarketHost {
     }).finally(() => {
       this.#capability = undefined;
       if (!this.#readerEntry && !this.#stopped && this.#readerProblem === HANDOVER_WORDS.probing) {
-        this.#probeTimeout = Math.min(this.#probeTimeout * 2, QUIT_WAIT_MAX_MS);
+        this.#probeTimeout = Math.min(this.#probeTimeout * 2, PROBE_TIMEOUT_MAX_MS);
         this.#capabilityRetry = setTimeout(() => void this.prepareUpdateCapability(), this.#deps.walletUpdateLookMs ?? WALLET_UPDATE_LOOK_MS);
         this.#capabilityRetry.unref();
       }

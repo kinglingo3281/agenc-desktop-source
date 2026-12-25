@@ -34,17 +34,19 @@ import { decryptProviderKeys, listProviderKeys, macosKeychainFallbackAllowed } f
 import { providerEnvOverrides } from "../providerEnvOverrides.js";
 import { providerAuthEnvOverrides } from "../providerAuth.js";
 import { forgetRoomChecks, readRoomCheck, readRoomCheckFailure, takeJobFailure } from "./jobFailure.js";
-import { isCodexChoice } from "../../shared/paidAgent.js";
+import { isCodexChoice, paidAgentLine } from "../../shared/paidAgent.js";
 import { paidAgentStore, hostHarnessOf, PAID_AGENT_FILE, paidRoomScope, ROOM_AGENT_ONLY } from "./paidAgent.js";
 import { keptRefusalLine } from "./hostLogin/refusalLines.js";
 import { paidImagePresent } from "./jobRoom/acp/images.js";
-import { PLAN_MIN_CENTS } from "./jobRoom/connected/codex/responses.js";
-import { decodeHermesCredential, hermesFirstCallPrice, hermesJobProfile } from "./jobRoom/acp/hermesJob.js";
-import { acpFirstCallPrices, acpProfiles, fitsClaimTokenLimit } from "./jobRoom/acp/profiles.js";
-import { piFirstCallPrices, piProfiles } from "./jobRoom/pi/profiles.js";
+import { PAID_MODELS_FILE, paidCoreEffort, paidModelChoice, settlePaidModels, startingHermes } from "./paidModelChoice.js";
+import { paidModelSetting } from "./paidModelSetting.js";
+import { decodeHermesCredential } from "./jobRoom/acp/hermesJob.js";
+import { acpProfiles, fitsClaimTokenLimit } from "./jobRoom/acp/profiles.js";
+import { piProfiles } from "./jobRoom/pi/profiles.js";
 import type { PiRoomAgent } from "../../shared/piRoomAgents.js";
 import { paidRoomAgents, type AcpRoomAgent, type PaidAgentChoice } from "../../shared/paidRoomAgents.js";
 import { jobKeyLine, serveJobKeys } from "./jobKeys.js";
+import { coreJobModel, coreJobSetting } from "./coreJobEffort.js";
 import { paidJobModelNow } from "./paidJobModelNow.js";
 import { paidJobModelLine } from "./paidJobModel.js";
 
@@ -168,7 +170,8 @@ export function walletServiceEnv(
  *
  * The first is the public store agenc.ag serves deliveries and listing
  * descriptions from; the second is agenc.ag's signed upload route for a
- * worker's result. The third is the marketplace registry the AgenC kit publishes to, read only. `AGENC_WALLET_DELIVERY_STORE=off` goes without all three.
+ * worker's result. The third is the marketplace registry: the AgenC kit publishes
+ * there, and the wallet while agenc.ag is away. `AGENC_WALLET_DELIVERY_STORE=off` goes without all three.
  */
 // The address lives in src/shared/deliveryStore.ts, which the ruling app reads too.
 
@@ -512,9 +515,12 @@ export function registeredJobRoom(options: HostCheckOptions): JobRoomPlace | nul
   return program && isAbsolute(assetsDir) ? {program, assetsDir} : null;
 }
 
-/** One job may run this long before the worker stops it. */
+/**
+ * One job may run this long before the worker stops it. In the job room it is the time of the chosen model and effort
+ * instead, with two minutes for the delivery (`ms` in `.paid-agent-models.json`, the wallet's `jobTimeoutMs`).
+ */
 const EARN_JOB_TIMEOUT_MS = 15 * 60_000;
-/** Core is told to wrap up a little before the worker's own limit. */
+/** Core is told to wrap up a little before the worker's own limit. The wallet writes the room's own seconds here. */
 const EARN_JOB_DEADLINE_SECS = 13 * 60;
 
 /** Where the wallet service's code is: an installed app runs the build it ships, development looks in this order. */
@@ -956,15 +962,23 @@ export function createMarketHost(options: {
   // What the Hermes row adds: the key's words for its provider, or the plain reason paid jobs cannot use it.
   const hermesRow = () => { const r = hermesReader(); const unavailable = r?.unavailable?.() ?? null;
     return unavailable !== null ? { unavailable } : { keyLabel: r?.keyLabel?.() ?? "your Hermes provider key" }; };
-  // The first call's price for the wallet follows the saved login's provider and model, else the one Hermes uses now.
-  const hermesFirstCall = () => {
-    const saved = paidAgent.choice() === "hermes" ? paidAgent.credential() : null;
-    const profile = (saved ? decodeHermesCredential(saved)?.profile : null) ?? hermesJobProfile("nous", null)!;
-    return hermesFirstCallPrice(profile);
-  };
   const paidAgent = paidAgentStore(marketJobRoomsDir(userDataPath), walletSealer(), logins, Object.fromEntries(Object.entries(ownKeys).map(([id, r]) => [id, () => r.readAsync()])),
     // Built while the app's files load: its clean-up opens a sealed value, so it waits.
     { ready: app.whenReady() });
+  /** The provider and model a saved Hermes login is for. Null: no Hermes login is saved, or it does not open now. */
+  const hermesLogin = () => {
+    const saved = paidAgent.choice() === "hermes" ? paidAgent.credential() : null;
+    return saved === null ? null : decodeHermesCredential(saved)?.profile ?? null;
+  };
+  /** The wallet goes by the price and the time in the models' file, so the agent chosen now has to stand in it. */
+  const settleModels = (): void => {
+    const choice = paidAgent.choice();
+    try { settlePaidModels(marketJobRoomsDir(userDataPath), choice, undefined, choice === "hermes" ? startingHermes(hermesLogin()) : undefined); }
+    catch (error) { options.log(`market: the model for paid jobs could not be written down: ${String(error).slice(0, 200)}`); }
+  };
+  const settled = <A extends unknown[]>(choose: (...args: A) => Promise<void>) => (...args: A): Promise<void> => choose(...args).finally(settleModels);
+  // Hermes' login is opened for it, so not before the app is ready.
+  void app.whenReady().then(settleModels);
   let pendingBusinessLogin: AbortController | undefined;
   const agentReady = (choice: PaidAgentChoice = paidAgent.choice()) => {
     const room = jobRoom();
@@ -994,6 +1008,13 @@ export function createMarketHost(options: {
   const selection = paidLoginSelection(paidAgent, logins,
     choice => walletSealer().isEncryptionAvailable() && !pairedFile() && agentReady(choice) && !agentRooms.removing(choice),
     () => paidRoomScope(rooms));
+  const modelSetting = paidModelSetting({ folder: rooms, agent: paidAgent.choice, login: () => paidAgent.doorLogin(), hermesProvider: () => hermesLogin()?.provider ?? null });
+  /** What the paid jobs run on now, for Settings: from the models' file and Core's settings only, never from a login. */
+  const chosenModel = (choice: PaidAgentChoice) => {
+    if (choice !== "core") return { model: paidModelChoice(rooms, choice) };
+    const job = paidJobModelNow(paidJobSessionEnv(), options.agencHome());
+    return job === null ? {} : { core: coreJobSetting(job, paidCoreEffort(rooms)) };
+  };
   let keyDoorReady = Promise.resolve(false);
   const host: MarketHost = new MarketHost({
     userDataPath,
@@ -1072,6 +1093,7 @@ export function createMarketHost(options: {
     liveRoom: () => {
       const place = installedRoom();
       if (!place) return null;
+      settleModels();
       const env = spawnPathEnv();
       const candidates = app.isPackaged ? [resolveAgencCommand(env)] :
         [process.env.AGENC_BIN, ...(env.PATH ?? "").split(delimiter).filter(isAbsolute).map(dir => join(dir,"agenc"))];
@@ -1079,13 +1101,14 @@ export function createMarketHost(options: {
       return {setting:join(rooms,PAID_AGENT_FILE),keyStore:join(userDataPath,"provider-keys.json"),
         coreCandidates:candidates.filter((p): p is string => !!p && isAbsolute(p)),
         baseFiles:[place.program,...files(place.assetsDir)],agentFiles:files(join(place.assetsDir,"claude-code")),
+        // What each agent's jobs cost and how long they may take: the wallet reads it before every claim.
+        models: join(rooms, PAID_MODELS_FILE),
         codexFiles:files(join(place.assetsDir,"codex")),
-        codexPlanMinimumCents:PLAN_MIN_CENTS,
         acpFiles: files(join(place.assetsDir, paidAgent.choice() === "dsh" ? "dsh" : "acp")),
-        acpPrices:{...acpFirstCallPrices,hermes:hermesFirstCall()},
+        acpAgents: Object.fromEntries(Object.keys(acpProfiles).map(id => [id, id === businessAgent ? { needsExpiry: true } : {}])),
         managedSettingsRoot:managedSettingsRoot(process.platform),
         piFiles: files(join(place.assetsDir, "pi")),
-        piPrices: piFirstCallPrices,
+        piAgents: Object.keys(piProfiles),
         generationFiles:[join(rooms,".job-keys.sock"),join(rooms,".job-keys.token"),join(options.agencHome(),"config.toml"),join(userDataPath,"provider-auth.json")]};
     },
     conditionalRoom: () => {
@@ -1123,14 +1146,13 @@ export function createMarketHost(options: {
             id,
             saved: piInstalled && paidAgent.hasSaved(id),
             ...((paidAgent.choice() !== id || paidAgent.isOwnKey(id)) && (ownKeys as Record<string, { read(): string | null; label: string; provider: string } | undefined>)[id]?.read() && {own:"Uses your " + (ownKeys as Record<string, { label: string; provider: string }>)[id]!.label + " key on this computer (" + (ownKeys as Record<string, { provider: string }>)[id]!.provider + ")."}),
-            firstCallCents: Math.ceil(piFirstCallPrices[id]!.baseTicks / 100_000_000),
           }))
         : [];
       const dshOffered = local && fitsClaimTokenLimit("dsh") && (agentReady("dsh") || images.some(image => image.group === "dsh"));
       const dshProblem = dshOffered && ownKeys.dsh!.unavailable?.();
       const dshChoices = dshOffered ? [{
-        id: "dsh" as const, saved: false, firstCallCents: Math.ceil(acpFirstCallPrices.dsh!.baseTicks / 100_000_000),
-        ...(dshProblem ? { unavailable: dshProblem } : { own: "Uses your dsh login on this computer (DeepSeek Flash)." }),
+        id: "dsh" as const, saved: false,
+        ...(dshProblem ? { unavailable: dshProblem } : { own: "Uses your dsh login on this computer." }),
       }] : [];
       const profiles = [...acpChoices, ...piChoices, ...dshChoices];
       // Why the room got no login the last time it asked (`doorLogin`), from memory only: no login is read for this.
@@ -1141,11 +1163,11 @@ export function createMarketHost(options: {
         choice:paidAgent.choice(), refused:paidAgent.refusedHost(paidAgent.choice() as never), ...(refusedLine !== null && { refusedLine }),
         ...(loginLine !== null && { loginLine }), ...(paidAgent.locked() && { locked: { earlierKey: earlierKeyOffered() } }), available:local && agentReady("claude-code"),
         codexAvailable:local && agentReady("codex-api"), chatgptConfigured:!!pinnedBinary("codex") || !!findOnPath("codex", spawnPathEnv()),
-        ...(images.length > 0 && {images}), ...(profiles.length > 0 && {profiles}),
+        ...(images.length > 0 && {images}), ...(profiles.length > 0 && {profiles}), ...chosenModel(paidAgent.choice()),
       };
     },
     checkPaidLogin: selection.check,
-    setPaidAgent: async (choice, token, receipt) => {
+    setPaidAgent: settled(async (choice: PaidAgentChoice, token?: string, receipt?: string) => {
       pendingBusinessLogin?.abort();
       if (choice !== "codex-plan" && choice !== "claude-code") selection.cancel();
       if (choice !== "core" && choice !== "claude-code" && !isCodexChoice(choice) && !fitsClaimTokenLimit(choice)) throw new Error("This model exceeds the claim token limit.");
@@ -1187,13 +1209,16 @@ export function createMarketHost(options: {
         return paidAgent.save(choice, wrapped);
       }
       return paidAgent.save(choice, token);
-    },
+    }),
+    paidModels: modelSetting.models,
+    setPaidModel: modelSetting.save,
+    namedPaidModel: modelSetting.named,
+    paidModelNow: agent => paidModelChoice(rooms, agent),
     paidJobModel: () => {
       const choice = paidAgent.choice();
-      if (isCodexChoice(choice)) return choice === "codex-api" ? "Paid jobs use Codex on your OpenAI API key." : "Paid jobs use Codex with your ChatGPT plan login.";
-      return choice !== "core"
-        ? "Paid jobs use " + paidRoomAgents[choice] + " in the job room."
-        : paidJobModelLine(paidJobModelNow(paidJobSessionEnv(), options.agencHome()));
+      if (choice !== "core") return paidAgentLine(choice, paidModelChoice(rooms, choice));
+      const job = paidJobModelNow(paidJobSessionEnv(), options.agencHome());
+      return paidJobModelLine(job, job && coreJobModel(job, paidCoreEffort(rooms) ?? undefined).effort);
     },
     // With no such key, real money's Earns and "Take jobs" are not switched on (`marketHost.ts`).
     paidJobKeyMissing: () => {
@@ -1296,7 +1321,7 @@ export function createMarketHost(options: {
       folder: marketJobRoomsDir(userDataPath),
       // The login, or none with why in plain words for the room to say (never a bare refusal): `doorLogin`.
       roomAgent: paidAgent.doorLogin,
-      verifyProvider: (id, version, token, stop) => verifyRoomProvider(rooms, id, version, token, stop, paidAgent.freshLogin),
+      verifyProvider: (id, version, token, stop, held) => verifyRoomProvider(rooms, id, version, token, stop, paidAgent.freshLogin, undefined, held),
       lease: paidAgent.lease,
       sessionEnv: paidJobSessionEnv,
       onKeyFailure: (provider) => {

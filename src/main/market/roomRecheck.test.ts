@@ -117,7 +117,7 @@ describe("Settings > Market opened on an old failure of the job room", () => {
     expect(await waitFor(() => runs().length > 0)).toBe(true);
     // The wallet's own words for a stranger's public job, its environment, and this app in its place.
     expect(runs()).toEqual([{
-      args: ["self-test", "/assets", rooms, "/core", "room-acp-admission-v2", "admit", "external", "public"],
+      args: ["self-test", "/assets", rooms, "/core", "room-model-admission-v1", "admit", "external", "public"],
       wallet: true, env: ["TEST_WALLET_ENV"],
     }]);
     keep(0, { ok: true });

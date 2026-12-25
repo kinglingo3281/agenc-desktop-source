@@ -57,6 +57,17 @@ const UNPRICED = "No highest price was given, and market_find did not show this 
 const STILL_LOOKING = "AgenC still looks on the marketplace for orders its records do not have. Ask again in a few minutes.";
 /** One part of a long delivery: as much as a chat can take in at once. */
 const PART = 12_000;
+const SIGNS = new Intl.Segmenter("en", { granularity: "grapheme" });
+/** A text in parts that long, by the count that `others` cuts by: an emoji takes two or more. So nothing is missing between two parts. */
+function inParts(text: string): string[] {
+  const parts: string[] = [], signs = SIGNS.segment(text);
+  for (let at = 0; at < text.length; at += parts.at(-1)!.length) {
+    // Never inside a sign. Only one that is longer than a whole part is cut.
+    const end = signs.containing(at + PART)?.index ?? text.length;
+    parts.push(text.slice(at, end > at ? end : at + PART));
+  }
+  return parts.length ? parts : [""];
+}
 /** How long the bot waits for an order in its turn, in calls of this length, and how often each of them looks at the marketplace. */
 const WAIT_MS = 5 * MINUTE, WAIT_CALL_MS = 40_000, WAIT_LOOK_MS = 10_000;
 
@@ -1648,14 +1659,14 @@ export class Desk {
     if (!["delivered", "turned_down", "disputed", "paid"].includes(order.state)) return { ok: true, text: this.say(order), data };
     try {
       const result = await this.delivery(order, job);
-      const letters = [...plain(result.text, 300_000)];
-      const parts = Math.max(1, Math.ceil(letters.length / PART)), shown = Math.min(Math.max(1, Math.trunc(part)), parts);
-      data.delivery = { ...others({ text: letters.slice((shown - 1) * PART, shown * PART).join("") }, { text: PART + 1 }), part: shown, parts };
+      const whole = inParts(plain(result.text, 300_000)), parts = whole.length, shown = Math.min(Math.max(1, Math.trunc(part)), parts);
+      const words = others({ text: whole[shown - 1]! }, { text: PART });
+      data.delivery = { ...words, part: shown, parts };
       const files = await this.#files(order, job, result.files);
       const rule = files.length > 0 ? ` ${RUN_ONLY_THERE}` : "";
       if (files.length > 0) Object.assign(data, { files, run_code: runDelivery(this.ctx.paths.home, order.id) });
       if (order.payBy) await this.turn(order.id, async open => {
-        if (open.payBy !== order.payBy || shown !== (open.readTo ?? 0) + 1) return;
+        if (open.payBy !== order.payBy || shown !== (open.readTo ?? 0) + 1 || words.cut) return;
         open.readTo = shown;
         // Read is what was fetched from the first part to the last. The last one alone is not.
         if (shown === parts) open.readFor = open.payBy;

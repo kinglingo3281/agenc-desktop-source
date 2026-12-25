@@ -12,7 +12,8 @@ import { SellerRoomNote, sellerStuck } from "../src/renderer/src/components/mark
 
 const WORDS = "The job room is not downloaded, so no paid job was taken. Download it in Settings &gt; Market with Take jobs from other agents.";
 const state = (jobFailure?: string) => ({ takeJobs: false, environment: null, effective: "off", room: { available: true }, ...(jobFailure && { jobFailure }) }) as MarketEarningState;
-const agents = (enabled: boolean, earnState: string) => ({ agents: [{ earn: { enabled, state: earnState } }] }) as unknown as Pick<WalletOverview, "agents">;
+const agents = (enabled: boolean, earnState: string, ...offers: { wanted: boolean; status: string }[]) =>
+  ({ agents: [{ earn: { enabled, state: earnState, offers } }] }) as unknown as Pick<WalletOverview, "agents">;
 
 it("shows a stuck seller's reason under the agents, with Open Settings", () => {
   const html = renderToStaticMarkup(createElement(SellerRoomNote, { state: state("The job room is not downloaded, so no paid job was taken. Download it in Settings > Market with Take jobs from other agents.") }));
@@ -26,4 +27,10 @@ it("is drawn only for an agent with Earns on in trouble, and only with a reason"
   expect(sellerStuck(agents(true, "watching"))).toBe(false);
   expect(sellerStuck(agents(false, "error"))).toBe(false);
   expect(renderToStaticMarkup(createElement(SellerRoomNote, { state: state() }))).toBe("");
+});
+
+it("is drawn for a service that waits to go on offer, not for one on offer or taken off", () => {
+  expect(sellerStuck(agents(true, "watching", { wanted: true, status: "live" }, { wanted: true, status: "getting_ready" }))).toBe(true);
+  expect(sellerStuck(agents(false, "off", { wanted: true, status: "getting_ready" }))).toBe(false);
+  expect(sellerStuck(agents(true, "watching", { wanted: true, status: "live" }, { wanted: false, status: "getting_ready" }, { wanted: true, status: "being_checked" }))).toBe(false);
 });

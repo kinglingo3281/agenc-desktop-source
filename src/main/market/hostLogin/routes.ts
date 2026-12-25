@@ -1,3 +1,4 @@
+import { reviewedModels } from "../../../shared/paidModels.js";
 import type { HostRoute } from "./types.js";
 
 /**
@@ -11,12 +12,14 @@ export const CODEX_ROUTES: readonly HostRoute[] = [
 export const CODEX_RESPONSES = "https://chatgpt.com/backend-api/codex/responses";
 export const CODEX_MODELS = "https://chatgpt.com/backend-api/codex/models";
 
+/** The models that a seller can choose, by their own addresses: an answer, whole or in pieces, and the free count of a request. */
 export const AGY_BUSINESS_ROUTES: readonly HostRoute[] = [
-  {
+  ...reviewedModels.gemini.map(({ id }) => ({
     host: "aiplatform.googleapis.com",
-    method: "POST",
-    path: /^\/v1\/projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/locations\/global\/publishers\/google\/models\/gemini-3\.8-flash:(?:generateContent|streamGenerateContent)$/,
-  },
+    method: "POST" as const,
+    path: new RegExp("^/v1/projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/locations/global/publishers/google/models/" + id.replaceAll(".", "\\.") +
+      ":(?:generateContent|streamGenerateContent|countTokens)$"),
+  })),
   { host: "openidconnect.googleapis.com", method: "GET", path: /^\/v1\/userinfo$/ },
 ];
 

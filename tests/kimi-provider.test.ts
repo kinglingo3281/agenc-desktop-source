@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
+import { coreModels } from "./helpers/core-model-list.js";
 
 import { resolveProviderModelDiscoveryTarget } from "../src/main/provider-model-discovery-policy.js";
 import {
@@ -156,7 +157,10 @@ describe("native Kimi (Moonshot) provider", () => {
     expect(KIMI_K3_MAX_OUTPUT_TOKENS_UPPER_LIMIT).toBe(1_048_576);
     expect(KIMI_REASONING_EFFORTS).toEqual(["low", "high", "max"]);
     expect(KIMI_DEFAULT_REASONING_EFFORT).toBe("max");
-    expect(KIMI_CHAT_MODELS.map((entry) => entry.model)).toEqual([
+    // Desktop's named rows lead, and whatever a newer Core has follows.
+    const named = KIMI_CHAT_MODELS.slice(0, 6);
+    expect(KIMI_CHAT_MODELS.map((entry) => entry.model).sort()).toEqual(coreModels(KIMI_PROVIDER_ID));
+    expect(named.map((entry) => entry.model)).toEqual([
       "kimi-k3",
       "kimi-k3.1-pro",
       "kimi-k3.1-pro-highspeed",
@@ -165,7 +169,7 @@ describe("native Kimi (Moonshot) provider", () => {
       "kimi-k2.6",
     ]);
     expect(KIMI_CHAT_MODELS.every((entry) => entry.tools)).toBe(true);
-    expect(KIMI_CHAT_MODELS.every((entry) => entry.vision)).toBe(true);
+    expect(named.every((entry) => entry.vision)).toBe(true);
     expect(modelsForProvider(KIMI_PROVIDER_ID).map((entry) => entry.model)).toEqual(
       KIMI_CHAT_MODELS.map((entry) => entry.model),
     );
