@@ -15,6 +15,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useId,
   type ReactNode,
 } from "react";
 
@@ -291,6 +292,13 @@ function Check(): ReactNode {
   );
 }
 
+type FilterChoice = {
+  readonly key: string;
+  readonly id: string | null;
+  readonly name: string;
+  readonly meta: string;
+};
+
 function FilterSelect({
   label,
   value,
@@ -311,20 +319,66 @@ function FilterSelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
+  const menuId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const listboxId = `${menuId}-choices`;
 
   const needle = query.trim().toLowerCase();
-  const visible =
+  const visible = useMemo(() => (
     needle.length === 0
       ? options
       : options.filter((option) =>
           `${option.name} ${option.id}`.toLowerCase().includes(needle),
-        );
+        )
+  ), [needle, options]);
+  const showAll = needle.length === 0 || `all ${label}s`.toLowerCase().includes(needle);
+  const choices = useMemo<readonly FilterChoice[]>(() => [
+    ...(showAll ? [{ key: "all", id: null, name: "All", meta: `${options.length} tracked` }] : []),
+    ...visible.map((option) => ({ key: `id:${option.id}`, ...option })),
+  ], [showAll, options.length, visible]);
+  const activeIndex = activeKey === null ? -1 : choices.findIndex((choice) => choice.key === activeKey);
+  const activeDescendant = activeIndex >= 0 ? `${menuId}-choice-${activeIndex}` : undefined;
+
+  useEffect(() => {
+    if (activeKey !== null && activeIndex === -1) setActiveKey(null);
+  }, [activeKey, activeIndex]);
+
+  useEffect(() => {
+    if (open && activeIndex >= 0) activeOptionRef.current?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  const closeMenu = (restoreFocus = false): void => {
+    setOpen(false);
+    setActiveKey(null);
+    if (restoreFocus) btnRef.current?.focus();
+  };
+
+  const choose = (choice: FilterChoice, restoreFocus: boolean): void => {
+    onPick(choice.id);
+    closeMenu(restoreFocus);
+  };
+
+  const moveActive = (direction: "ArrowDown" | "ArrowUp"): void => {
+    if (choices.length === 0) {
+      setActiveKey(null);
+      return;
+    }
+    setActiveKey((current) => {
+      const currentIndex = current === null ? -1 : choices.findIndex((choice) => choice.key === current);
+      const nextIndex = currentIndex < 0
+        ? direction === "ArrowDown" ? 0 : choices.length - 1
+        : (currentIndex + (direction === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
+      return choices[nextIndex]?.key ?? null;
+    });
+  };
 
   const openMenu = (): void => {
     const rect = btnRef.current?.getBoundingClientRect();
     if (rect === undefined) return;
     setQuery("");
+    setActiveKey(null);
     setPos({ top: Math.max(8, Math.min(rect.bottom + 7, window.innerHeight - 300)), left: rect.left });
     setOpen(true);
   };
@@ -337,7 +391,7 @@ function FilterSelect({
         className={`tka-select${open ? " open" : ""}`}
         aria-expanded={open}
         aria-label={`${label}: ${value !== null ? labelOf(value) : "All"}`}
-        onClick={() => (open ? setOpen(false) : openMenu())}
+        onClick={() => (open ? closeMenu(false) : openMenu())}
       >
         <span className="tka-select-copy">
           <span className="tka-select-label">{label}</span>
@@ -353,7 +407,7 @@ function FilterSelect({
           <div
             className="tka-menu-overlay"
             onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setOpen(false);
+              if (event.target === event.currentTarget) closeMenu(false);
             }}
           >
             <div
@@ -374,51 +428,58 @@ function FilterSelect({
                   autoFocus
                   value={query}
                   spellCheck={false}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="true"
+                  aria-controls={listboxId}
+                  aria-activedescendant={activeDescendant}
                   placeholder={`Search ${options.length} ${label.toLowerCase()}s`}
                   onChange={(event) => setQuery(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Escape") setOpen(false);
+                    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.nativeEvent.keyCode === 229) return;
+                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                      event.preventDefault();
+                      moveActive(event.key);
+                      return;
+                    }
+                    if (event.key === "Enter") {
+                      if (activeIndex < 0) return;
+                      event.preventDefault();
+                      const choice = choices[activeIndex];
+                      if (choice !== undefined) choose(choice, true);
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeMenu(true);
+                    }
                   }}
                 />
               </label>
-              <div className="tka-options">
-                {(needle.length === 0 || `all ${label}s`.includes(needle)) && (
-                  <button
-                    type="button"
-                    className="tka-option"
-                    aria-selected={value === null}
-                    onClick={() => {
-                      onPick(null);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="tka-option-copy">
-                      <span className="tka-option-name">All</span>
-                      <span className="tka-option-meta">
-                        {options.length} tracked
+              <div className="tka-options" role="listbox" id={listboxId} aria-label={label}>
+                {choices.map((choice, index) => {
+                  const selected = choice.id === null ? value === null : value === choice.id;
+                  return (
+                    <button
+                      key={choice.key}
+                      id={`${menuId}-choice-${index}`}
+                      ref={index === activeIndex ? activeOptionRef : undefined}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      className={`tka-option${index === activeIndex ? " active" : ""}`}
+                      aria-selected={selected}
+                      onClick={() => choose(choice, false)}
+                    >
+                      <span className="tka-option-copy">
+                        <span className="tka-option-name">{choice.name}</span>
+                        <span className="tka-option-meta">{choice.meta}</span>
                       </span>
-                    </span>
-                    {value === null && <Check />}
-                  </button>
-                )}
-                {visible.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    className="tka-option"
-                    aria-selected={value === option.id}
-                    onClick={() => {
-                      onPick(option.id);
-                      setOpen(false);
-                    }}
-                  >
-                    <span className="tka-option-copy">
-                      <span className="tka-option-name">{option.name}</span>
-                      <span className="tka-option-meta">{option.meta}</span>
-                    </span>
-                    {value === option.id && <Check />}
-                  </button>
-                ))}
+                      {selected && <Check />}
+                    </button>
+                  );
+                })}
                 {visible.length === 0 && (
                   <div className="tka-empty">
                     {emptyHint ?? `No ${label.toLowerCase()}s found`}

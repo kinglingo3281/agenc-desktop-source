@@ -6048,6 +6048,7 @@ html:root .session-opening .ticker-activity.tooling .ticker-activity-ink {
 }
 .tka-option:hover { background: var(--hover); }
 .tka-option[aria-selected="true"] { background: var(--hover); }
+.tka-option.active { background: var(--hover); box-shadow: inset 2px 0 0 var(--text-secondary); }
 .tka-option-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .tka-option-name {
   overflow: hidden;
