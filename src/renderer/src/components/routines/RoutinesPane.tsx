@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Routine, RoutineCapabilities, RoutineRun } from "../../../../shared/routines.js";
 import { routineRunIsActive } from "../../../../shared/routines.js";
@@ -18,6 +18,8 @@ const scheduleLabel = (routine: Routine): string => {
   if (routine.schedule.kind === "manual") return "Runs manually";
   return routine.nextRunAt ? `Next: ${dateLabel(routine.nextRunAt)}` : "No upcoming run";
 };
+const enabledMenuItems = (menu: HTMLDivElement | null): HTMLButtonElement[] => Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
+  .filter(item => !item.disabled && !item.hasAttribute("disabled"));
 export type RoutineEditorState = { routine?: Routine; draft: RoutineDraft; initial: string };
 
 export function RoutinesPane({ cwd, models = [], defaultModel, outsideDefault, onChooseModel, notificationsEnabled, onOpenSession, initialEditor = null, onEditorChange, listRequest = 0 }: {
@@ -55,9 +57,14 @@ export function RoutinesPane({ cwd, models = [], defaultModel, outsideDefault, o
   /* Five buttons per row never lined up and turned the list into a wall of
      controls. One trigger opens the same actions as a menu instead. */
   const [rowMenu, setRowMenu] = useState<{ routine: Routine; top: number; right: number } | null>(null);
+  const rowMenuRef = useRef<HTMLDivElement>(null);
+  const rowMenuOpener = useRef<HTMLButtonElement | null>(null);
   const [confirmation, setConfirmation] = useState<{ kind: "delete"; routine: Routine } | { kind: "discard" } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => { onEditorChange?.(editor); }, [editor, onEditorChange]);
+  useLayoutEffect(() => {
+    if (rowMenu) enabledMenuItems(rowMenuRef.current)[0]?.focus();
+  }, [rowMenu]);
 
   const refresh = useCallback(async (): Promise<void> => {
     // Every routine.updated starts a new refresh. Waiting for the newest one to
@@ -122,6 +129,35 @@ export function RoutinesPane({ cwd, models = [], defaultModel, outsideDefault, o
     try { await action(); await refresh(); }
     catch (cause) { setError(cleanIpcError(cause)); }
     finally { busyRef.current = false; setBusy(false); }
+  };
+  const openRowMenu = (routine: Routine, opener: HTMLButtonElement): void => {
+    rowMenuOpener.current = opener;
+    const box = opener.getBoundingClientRect();
+    setRowMenu({ routine, top: box.bottom + 4, right: window.innerWidth - box.right });
+  };
+  const closeRowMenu = (restoreFocus = false): void => {
+    setRowMenu(null);
+    if (restoreFocus) rowMenuOpener.current?.focus();
+  };
+  const onRowMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeRowMenu(true);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Down", "Up", "Home", "End"].includes(event.key)) return;
+    const items = enabledMenuItems(rowMenuRef.current);
+    if (items.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const backwards = event.key === "ArrowUp" || event.key === "Up";
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? items.length - 1
+      : current < 0 ? (backwards ? items.length - 1 : 0)
+      : (current + (backwards ? -1 : 1) + items.length) % items.length;
+    items[next]?.focus();
   };
   const openEditor = (routine?: Routine, template?: RoutineTemplate, instructions?: string): void => {
     const draft = draftForRoutine(cwd, routine, defaultModel);
@@ -238,7 +274,7 @@ export function RoutinesPane({ cwd, models = [], defaultModel, outsideDefault, o
     </section> : <>
       <p className="routines-subtitle">Set up tasks to run on your schedule, or start them anytime.</p>
       <section className="routine-drafter" aria-label="Draft a routine"><label className="sr-only" htmlFor="routine-request">What do you want automated?</label><textarea id="routine-request" rows={2} value={request} onChange={event => setRequest(event.target.value)} placeholder="What do you want automated?" /><div className="routine-draft-footer"><div className="routine-suggestions">{["Summarize recent commits every weekday", "Review open PRs each morning", "Check dependencies every Monday"].map(text => <button key={text} onClick={() => setRequest(text)}>{text}</button>)}</div><button className="routine-button routine-button-primary" disabled={!request.trim() || !capabilities || busy} onClick={() => openEditor(undefined, undefined, request)}>Draft routine</button></div></section>
-      {loading ? <div className="routine-empty" role="status">Loading routines…</div> : routines.length === 0 ? (capabilities ? null : <div className="routine-empty"><RoutinesIcon size={25} /><p>Routines need a compatible, connected Core.</p></div>) : <section className="routine-list" aria-label="Your routines">{routines.map(routine => <article className="routine-card" key={routine.id} title={routine.description || undefined}><div className="routine-card-main"><button className="routine-title-button" onClick={() => { setHistory(routine); setRuns([]); void refreshRuns(routine.id); }}><RoutinesIcon size={17} /><h2>{routine.name}</h2></button><small>{scheduleLabel(routine)} · <span className="routine-mode" title="Permission mode of scheduled runs">{routinePermissionLabel(routine.permissionMode)}</span>{routine.lastRun && <> · <span className={`routine-status-${routine.lastRun.status}`}>{statusLabel(routine.lastRun)}</span></>}</small></div><button className="routine-row-menu-btn" type="button" aria-haspopup="menu" aria-label={`Options for ${routine.name}`} disabled={busy} onClick={event => { const box = event.currentTarget.getBoundingClientRect(); setRowMenu({ routine, top: box.bottom + 4, right: window.innerWidth - box.right }); }}><OverflowIcon /></button></article>)}</section>}
+      {loading ? <div className="routine-empty" role="status">Loading routines…</div> : routines.length === 0 ? (capabilities ? null : <div className="routine-empty"><RoutinesIcon size={25} /><p>Routines need a compatible, connected Core.</p></div>) : <section className="routine-list" aria-label="Your routines">{routines.map(routine => <article className="routine-card" key={routine.id} title={routine.description || undefined}><div className="routine-card-main"><button className="routine-title-button" onClick={() => { setHistory(routine); setRuns([]); void refreshRuns(routine.id); }}><RoutinesIcon size={17} /><h2>{routine.name}</h2></button><small>{scheduleLabel(routine)} · <span className="routine-mode" title="Permission mode of scheduled runs">{routinePermissionLabel(routine.permissionMode)}</span>{routine.lastRun && <> · <span className={`routine-status-${routine.lastRun.status}`}>{statusLabel(routine.lastRun)}</span></>}</small></div><button className="routine-row-menu-btn" type="button" aria-haspopup="menu" aria-expanded={rowMenu?.routine.id === routine.id} aria-label={`Options for ${routine.name}`} disabled={busy} onClick={event => openRowMenu(routine, event.currentTarget)} onKeyDown={event => { if (["Enter", " ", "ArrowDown", "Down", "ArrowUp", "Up"].includes(event.key)) { event.preventDefault(); openRowMenu(routine, event.currentTarget); } }}><OverflowIcon /></button></article>)}</section>}
       <section className="routine-templates" aria-label="Routine templates">
         <h2>Or start from a template</h2>
         <div className="routine-template-grid">{ROUTINE_TEMPLATES.map(template => <button className="routine-template" key={template.name} disabled={!capabilities || busy} onClick={() => openEditor(undefined, template)}>
@@ -250,16 +286,17 @@ export function RoutinesPane({ cwd, models = [], defaultModel, outsideDefault, o
       </section>
     </>}
     {rowMenu && createPortal(<>
-      <div className="routine-row-menu-scrim" onPointerDown={() => setRowMenu(null)} />
+      <div className="routine-row-menu-scrim" onPointerDown={() => closeRowMenu()} />
       <div className="session-menu session-actions-menu routine-row-menu" role="menu" aria-label={`Options for ${rowMenu.routine.name}`}
+        ref={rowMenuRef}
         style={{ position: "fixed", top: rowMenu.top, right: rowMenu.right }}
-        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setRowMenu(null); } }}>
+        onKeyDown={onRowMenuKeyDown}>
         {([
           [<RoutineRunIcon key="i" />, "Run now", () => { void mutate(async () => { if (await runRoutine(rowMenu.routine)) setNotice("Run started. Open History to follow its progress."); }); }, routineRunIsActive(rowMenu.routine.lastRun?.status ?? "")],
           [<PencilIcon key="i" />, "Edit", () => openEditor(rowMenu.routine), false],
           [rowMenu.routine.enabled ? <RoutinePauseIcon key="i" /> : <RoutineRunIcon key="i" />, rowMenu.routine.enabled ? "Pause" : "Resume", () => { void mutate(async () => { await window.agenc.routineUpdate({ id: rowMenu.routine.id, expectedUpdatedAt: rowMenu.routine.updatedAt, patch: { enabled: !rowMenu.routine.enabled } }); }); }, false],
           [<RoutineHistoryIcon key="i" />, "History", () => { setHistory(rowMenu.routine); setRuns([]); void refreshRuns(rowMenu.routine.id); }, false],
-        ] as const).map(([icon, label, run, disabled]) => <button key={label} className="cwd-menu-item session-menu-action" type="button" role="menuitem" autoFocus={label === "Run now"} disabled={busy || disabled} onClick={() => { setRowMenu(null); run(); }}>{icon}<span>{label}</span></button>)}
+        ] as const).map(([icon, label, run, disabled]) => <button key={label} className="cwd-menu-item session-menu-action" type="button" role="menuitem" disabled={busy || disabled} onClick={() => { closeRowMenu(); run(); }}>{icon}<span>{label}</span></button>)}
         <button className="cwd-menu-item session-menu-action routine-delete" type="button" role="menuitem"
           disabled={busy || routineRunIsActive(rowMenu.routine.lastRun?.status ?? "")}
           onClick={() => { const routine = rowMenu.routine; setRowMenu(null); setConfirmation({ kind: "delete", routine }); }}><TrashIcon /><span>Delete</span></button>

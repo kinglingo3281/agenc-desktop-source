@@ -141,6 +141,7 @@ export class MiniElement extends MiniNode {
   readonly scrollHeight = 0;
   selectionStart = 0;
   selectionEnd = 0;
+  open = false;
 
   constructor(readonly localName: string, owner: MiniDocument, readonly namespaceURI: string) {
     super(1, localName.toUpperCase(), owner);
@@ -159,6 +160,8 @@ export class MiniElement extends MiniNode {
 
   focus(): void { if (this.ownerDocument !== null) this.ownerDocument.activeElement = this; }
   blur(): void { if (this.ownerDocument?.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
+  showModal(): void { this.open = true; this.setAttribute("open", ""); }
+  close(): void { this.open = false; this.removeAttribute("open"); }
   getBoundingClientRect(): typeof emptyRect { return emptyRect; }
   scrollIntoView(): void {}
   setSelectionRange(): void {}
