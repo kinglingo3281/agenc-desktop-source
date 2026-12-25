@@ -1,5 +1,5 @@
 import { ownValue } from "../../../shared/ownValue.js";
-import { Component, useEffect, useMemo, useState, type JSX, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import type { DisplayAttachment as Attachment } from "../../../shared/types.js";
 import type { DisplayArtifactRequest } from "../../../main/displayArtifact.js";
 import { displayTableCsv, parseDisplayChart, parseDisplayTable, type DisplayTable } from "../displaySpec.js";
@@ -144,9 +144,51 @@ export function formatDisplayCell(value: unknown, token?: string): string {
 }
 
 function TableView({ table }: { table: DisplayTable }): JSX.Element {
-  const [copied, setCopied] = useState(false);
+  type CopyFeedback = { readonly table: DisplayTable; readonly kind: "success" | "failure" };
+  const [feedback, setFeedback] = useState<CopyFeedback | null>(null);
+  const copyRun = useRef(0);
+  const feedbackTimer = useRef<number | null>(null);
+  const clearFeedbackTimer = useCallback((): void => {
+    if (feedbackTimer.current === null) return;
+    window.clearTimeout(feedbackTimer.current);
+    feedbackTimer.current = null;
+  }, []);
+
+  useEffect(() => {
+    setFeedback(current => current !== null && current.table !== table ? null : current);
+    return () => {
+      copyRun.current += 1;
+      clearFeedbackTimer();
+    };
+  }, [table, clearFeedbackTimer]);
+
+  const copy = (): void => {
+    const run = ++copyRun.current;
+    clearFeedbackTimer();
+    setFeedback(null);
+    void (async () => {
+      try {
+        await window.agenc.clipboardWrite(displayTableCsv(table));
+        if (copyRun.current !== run) return;
+        setFeedback({ table, kind: "success" });
+        feedbackTimer.current = window.setTimeout(() => {
+          feedbackTimer.current = null;
+          if (copyRun.current === run) setFeedback(null);
+        }, 1500);
+      } catch {
+        if (copyRun.current !== run) return;
+        setFeedback({ table, kind: "failure" });
+      }
+    })();
+  };
+
+  const shownFeedback = feedback?.table === table ? feedback.kind : null;
   return <div className="display-table">
-    <div className="display-table-toolbar"><button type="button" onClick={() => void window.agenc.clipboardWrite(displayTableCsv(table)).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); })}>{copied ? "Copied" : "Copy CSV"}</button></div>
+    <div className="display-table-toolbar">
+      <button type="button" onClick={copy}>{shownFeedback === "success" ? "Copied" : "Copy CSV"}</button>
+      <span className="display-table-copy-status" role="status" aria-live="polite">{shownFeedback === "failure" ? "Copy failed" : ""}</span>
+      {shownFeedback === "failure" ? <button type="button" onClick={copy}>Retry</button> : null}
+    </div>
     <div className="display-table-scroll" role="region" aria-label={`${table.title} table`} tabIndex={0}><table><caption>{table.title}</caption><thead><tr>{table.columns.map(column => <th scope="col" key={column.key}>{column.label}</th>)}</tr></thead><tbody>{table.rows.map((row, index) => <tr key={index}>{table.columns.map(column => <td key={column.key}>{formatDisplayCell(ownValue(row, column.key), column.format)}</td>)}</tr>)}</tbody></table></div>
   </div>;
 }
