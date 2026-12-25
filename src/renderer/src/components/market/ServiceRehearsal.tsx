@@ -14,6 +14,19 @@ export type Rehearse = (draft: RehearseRequest, sample: string) => Promise<{
   files: { name: string; bytes: number; sha256: string }[];
 }>;
 
+function duplicateName(selected: File[]): string | null {
+  const seen = new Set<string>();
+  for (const file of selected) {
+    if (seen.has(file.name)) return file.name;
+    seen.add(file.name);
+  }
+  return null;
+}
+
+function duplicateMessage(name: string) {
+  return `Duplicate input filename "${name}". Choose files with different names.`;
+}
+
 export function ServiceRehearsal({ rehearse, onChange, disabled }: {
   rehearse: Rehearse; onChange: (pin: ServicePin | null) => void; disabled: boolean;
 }) {
@@ -35,6 +48,10 @@ export function ServiceRehearsal({ rehearse, onChange, disabled }: {
     if (selected.length > 14 || selected.reduce((n, f) => n + f.size, 0) > 4 * 1024 * 1024) {
       setError("Choose up to 14 files totalling 4 MB."); return;
     }
+    const duplicate = duplicateName(selected);
+    if (duplicate !== null) {
+      setError(duplicateMessage(duplicate)); return;
+    }
     try {
       const hashes = await Promise.all(selected.map(async f => Array.from(new Uint8Array(
         await crypto.subtle.digest("SHA-256", await f.arrayBuffer())), b => b.toString(16).padStart(2, "0")).join("")));
@@ -42,6 +59,13 @@ export function ServiceRehearsal({ rehearse, onChange, disabled }: {
     } catch { if (revision.current === rev) setError("The selected files could not be read."); }
   }
   async function run() {
+    const duplicate = duplicateName(files);
+    if (duplicate !== null) {
+      invalidate();
+      setFiles([]); setDigests([]); setEntry("");
+      setError(duplicateMessage(duplicate));
+      return;
+    }
     const rev = revision.current;
     setBusy(true); setError("");
     try {
