@@ -245,7 +245,7 @@ describe("a delivery, shown as the provider's data", () => {
 
   it("shows the checks it had to pass as plain lines, and the seller its own agent's delivery", () => {
     const asked = job({ acceptance: ["Under 3,000 words", " ", "Cites every source"] });
-    expect(shown(renderToStaticMarkup(JobAcceptance({ job: asked }) as ReactElement))).toBe("Checks you asked for Under 3,000 words Cites every source");
+    expect(shown(renderToStaticMarkup(JobAcceptance({ job: asked }) as ReactElement))).toBe("Checks you asked for Under 3,000 words Cites every source Copy checks");
     expect(JobAcceptance({ job: job({ acceptance: [] }) })).toBeNull();
     const sold = job({
       id: "earn_agent_1_Task1111111111111111111111111111111111111111", role: "working", title: "Logo ideas",

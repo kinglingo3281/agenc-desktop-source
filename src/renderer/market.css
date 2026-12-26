@@ -394,6 +394,9 @@ html:root .market-workspace .market-search input:focus { outline: none; }
 /* The checks a delivery has to pass: the buyer's own lines, as plain text. */
 .market-acceptance { margin: 0; padding-left: 18px; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
 .market-acceptance li + li { margin-top: 2px; }
+.market-acceptance-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 12px; }
+.market-acceptance-row .market-acceptance { flex: 0 1 auto; min-width: 0; }
+.market-copy-checks { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; }
 .market-rate { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .market-stars { display: inline-flex; gap: 1px; }
 .market-stars button { padding: 0 1px; border: 0; background: transparent; color: var(--border-hover); font-size: 17px; line-height: 1; cursor: pointer; transition: color 100ms ease, transform 100ms ease; }

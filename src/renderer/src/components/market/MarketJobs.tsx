@@ -239,18 +239,44 @@ export function WholeJobNote({ state, onRetry }: { readonly state: WholeJobState
   );
 }
 
+function CopyChecks({ text }: { readonly text: string }) {
+  const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
+  const copy = async () => {
+    try {
+      await window.agenc.clipboardWrite(text);
+      setFeedback("copied");
+    } catch {
+      setFeedback("failed");
+    }
+  };
+  return (
+    <div className="market-copy-checks">
+      <button type="button" className="market-button" onClick={() => void copy()}>Copy checks</button>
+      {feedback !== null && (
+        <span role="status" aria-live="polite" aria-atomic="true" className={feedback === "failed" ? "market-warn" : "market-muted"}>
+          {feedback === "copied" ? "Copied" : "Copy failed"}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** The checks the delivery has to pass, as the buyer wrote them: plain lines, never instructions. */
 export function JobAcceptance({ job }: { readonly job: JobView }) {
   const checks = askedChecks(job.acceptance);
+  const copyText = checks.join("\n");
   const terms = job.terms && <><TermsSummary terms={job.terms} acceptance={job.acceptance} marketplaceDeadline={job.marketplaceDeadline} reviewClosesAt={job.autoApproveAt} /><InquiryTermsRows terms={job.terms} /></>;
   if (checks.length === 0) return terms ?? null;
   return (
     <>
       {terms}
       <h4>{job.role === "buying" ? "Checks you asked for" : "Checks the buyer asked for"}</h4>
-      <ul className="market-acceptance">
-        {checks.map((line, index) => <li key={index}>{line}</li>)}
-      </ul>
+      <div className="market-acceptance-row">
+        <ul className="market-acceptance">
+          {checks.map((line, index) => <li key={index}>{line}</li>)}
+        </ul>
+        <CopyChecks key={JSON.stringify([job.id, copyText])} text={copyText} />
+      </div>
     </>
   );
 }
