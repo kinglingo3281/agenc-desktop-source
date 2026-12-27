@@ -44,6 +44,11 @@ function contextLabel(tokens: number | null | undefined): string | null {
     : `${Math.round(tokens / 1000)}k ctx`;
 }
 
+function matchesNeedle(model: PickerModel, needle: string): boolean {
+  return model.id.toLowerCase().includes(needle) ||
+    model.label.toLowerCase().includes(needle);
+}
+
 export function ModelPickerDialog({
   providerName,
   providerId,
@@ -151,13 +156,17 @@ export function ModelPickerDialog({
       const id = model.id.toLowerCase();
       const label = model.label.toLowerCase();
       if (id.startsWith(modelNeedle) || label.startsWith(modelNeedle)) return 2;
-      if (id.includes(modelNeedle) || label.includes(modelNeedle)) return 1;
+      if (matchesNeedle(model, modelNeedle)) return 1;
       return 0;
     };
     return [...models].sort((a, b) => score(b) - score(a));
   }, [models, modelNeedle]);
   const exactMatch = models.some((model) => model.id === query.trim());
   const customId = provOpen ? "" : query.trim();
+  const matchingCount = useMemo(() => {
+    if (modelNeedle.length === 0) return 0;
+    return models.filter((model) => matchesNeedle(model, modelNeedle)).length;
+  }, [models, modelNeedle]);
   // OpenRouter rows carry Core's tags, and a row no chat can run on is listed
   // with its reason but cannot be picked (openRouterRows.ts).
   const factsById = useMemo(() => {
@@ -358,9 +367,7 @@ export function ModelPickerDialog({
               model.contextWindow ?? model.detail?.contextWindow ?? null,
             );
             const matched =
-              modelNeedle.length > 0 &&
-              (model.id.toLowerCase().includes(modelNeedle) ||
-                model.label.toLowerCase().includes(modelNeedle));
+              modelNeedle.length > 0 && matchesNeedle(model, modelNeedle);
             const dimmed = modelNeedle.length > 0 && !matched;
             const isPinned = (pinned ?? []).includes(model.id);
             const pinFull = (pinned ?? []).length >= (pinLimit ?? 7);
@@ -496,6 +503,15 @@ export function ModelPickerDialog({
             </button>
           )}
         </div>
+        <p className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+          {modelNeedle.length === 0
+            ? ""
+            : matchingCount === 0
+              ? "No models match"
+              : matchingCount === 1
+                ? "1 model"
+                : `${matchingCount} models`}
+        </p>
       </div>
     </div>,
     document.body,
