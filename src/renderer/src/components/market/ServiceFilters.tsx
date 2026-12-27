@@ -18,15 +18,40 @@ export function ServiceFilters({ filters, apply }: {
   readonly filters: DiscoveryFilters;
   readonly apply: (filters: DiscoveryFilters) => void;
 }) {
-  const [price, setPrice] = useState(filters.maxPriceCents === undefined ? "" : String(shiftDecimal(filters.maxPriceCents, -2)));
-  const [provider, setProvider] = useState(filters.provider ?? "");
-  const [rating, setRating] = useState(String(filters.minRating ?? ""));
-  const [jobs, setJobs] = useState(String(filters.minPaidJobs ?? ""));
-  const [tag, setTag] = useState(filters.tag ?? "");
-  const [category, setCategory] = useState(filters.category ?? "");
-  const [state, setState] = useState<ServiceState>(filters.state ?? "active");
-  const [sort, setSort] = useState<ServiceSort>(filters.sort ?? "relevance");
+  const applied: {
+    price: string; provider: string; rating: string; jobs: string; tag: string; category: string; state: ServiceState; sort: ServiceSort;
+  } = {
+    price: filters.maxPriceCents === undefined ? "" : String(shiftDecimal(filters.maxPriceCents, -2)),
+    provider: filters.provider ?? "",
+    rating: String(filters.minRating ?? ""),
+    jobs: String(filters.minPaidJobs ?? ""),
+    tag: filters.tag ?? "",
+    category: filters.category ?? "",
+    state: filters.state ?? "active",
+    sort: filters.sort ?? "relevance",
+  };
+  const [price, setPrice] = useState(applied.price);
+  const [provider, setProvider] = useState(applied.provider);
+  const [rating, setRating] = useState(applied.rating);
+  const [jobs, setJobs] = useState(applied.jobs);
+  const [tag, setTag] = useState(applied.tag);
+  const [category, setCategory] = useState(applied.category);
+  const [state, setState] = useState(applied.state);
+  const [sort, setSort] = useState(applied.sort);
   const [error, setError] = useState("");
+  const pristine = error === "" && price === applied.price && provider === applied.provider && rating === applied.rating &&
+    jobs === applied.jobs && tag === applied.tag && category === applied.category && state === applied.state && sort === applied.sort;
+  const revert = () => {
+    setPrice(applied.price);
+    setProvider(applied.provider);
+    setRating(applied.rating);
+    setJobs(applied.jobs);
+    setTag(applied.tag);
+    setCategory(applied.category);
+    setState(applied.state);
+    setSort(applied.sort);
+    setError("");
+  };
   return (
     <form className="market-discovery-filters" aria-label="Service filters" onSubmit={(event) => {
       event.preventDefault();
@@ -64,6 +89,7 @@ export function ServiceFilters({ filters, apply }: {
         options={SERVICE_SORTS.map((value) => ({ value, label: sortLabels[value] }))}
         onChange={(value) => setSort(value as ServiceSort)} /></label>
       <button className="market-button" type="submit">Apply filters</button>
+      <button className="market-link" type="button" disabled={pristine} onClick={revert}>Revert edits</button>
       <button className="market-link" type="button" onClick={() => apply({})}>Clear filters</button>
       {error && <p className="market-warn" role="alert">{error}</p>}
     </form>
