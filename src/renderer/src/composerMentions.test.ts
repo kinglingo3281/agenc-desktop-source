@@ -283,6 +283,35 @@ describe("composer mention matching", () => {
   });
 });
 
+describe("composer mention keyboard navigation", () => {
+  it("keeps the selection on the only result for either arrow", () => {
+    expect(moveComposerMentionIndex(0, 1, "ArrowUp")).toBe(0);
+    expect(moveComposerMentionIndex(0, 1, "ArrowDown")).toBe(0);
+  });
+
+  it("wraps both arrows across the first and last of several results", () => {
+    expect(moveComposerMentionIndex(0, 3, "ArrowUp")).toBe(2);
+    expect(moveComposerMentionIndex(2, 3, "ArrowUp")).toBe(1);
+    expect(moveComposerMentionIndex(0, 3, "ArrowDown")).toBe(1);
+    expect(moveComposerMentionIndex(2, 3, "ArrowDown")).toBe(0);
+  });
+
+  it("inserts the chosen mention mid-line and leaves the caret at its end", () => {
+    const text = "please ask @rev before merging";
+    const start = text.indexOf("@");
+    const caret = start + "@rev".length;
+    const detected = detectComposerMention(text, caret, true);
+    expect(detected).toEqual({ start, trigger: "@", query: "rev" });
+    const chosen = matchComposerMentions([item("review")], detected!.query)[0]!;
+    const inserted = insertComposerMention(text, detected!.start, caret, detected!.trigger, chosen);
+    expect(inserted.value).toBe("please ask @review  before merging");
+    const end = start + "@review ".length;
+    expect(inserted.selectionStart).toBe(end);
+    expect(inserted.selectionEnd).toBe(end);
+    expect(inserted.value.slice(end)).toBe(" before merging");
+  });
+});
+
 describe("opt-in composer discovery", () => {
   it("retains the old detector with the switch off", () => {
     for (const text of ["@review", "/review", "use @pkg:thing", "hello\n/rev", "https://x", "person@example", "$review", "@src/file.ts"]) {
