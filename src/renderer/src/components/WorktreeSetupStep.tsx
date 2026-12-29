@@ -16,8 +16,12 @@ export function WorktreeSetupStep({ cwd }: { cwd: string }) {
     return () => { live = false; window.clearTimeout(timer); };
   }, [cwd]);
   if (!run) return null;
-  return <details className="worktree-setup-step">
-    <summary>Worktree setup <span>{run.state}{run.holds === true && ", your message waits for it"}</span></summary>
-    <pre>{run.tail || (run.state === "running" ? "Running…" : "No output.")}</pre>
-  </details>;
+  const status = `Worktree setup ${run.state}${run.holds === true ? ", your message waits for it" : ""}`;
+  return <>
+    <div className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">{status}</div>
+    <details className="worktree-setup-step">
+      <summary>Worktree setup <span>{run.state}{run.holds === true && ", your message waits for it"}</span></summary>
+      <pre>{run.tail || (run.state === "running" ? "Running…" : "No output.")}</pre>
+    </details>
+  </>;
 }
